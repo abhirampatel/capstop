@@ -15,7 +15,7 @@ from aiohttp import web
 from capstop.ledger import Ledger
 from capstop.proxy import make_app
 
-from .conftest import AUTH, Capstop, get_run, post
+from .conftest import AUTH, Capstop, free_port, get_run, post
 
 BODY = {"model": "test-model", "messages": [{"role": "user", "content": "Say hi"}], "max_tokens": 500}
 
@@ -41,7 +41,13 @@ def test_check3_cap_blocks_third_call(capstop, up):
     codes = [post(capstop.url, BODY, "r3", 0.005) for _ in range(3)]
     assert [c for c, _ in codes] == [200, 200, 402]
     e = json.loads(codes[2][1])["error"]
-    assert e == {"type": "run_budget_exceeded", "run_id": "r3", "spent_usd": 0.004, "cap_usd": 0.005}
+    assert e == {
+        "type": "run_budget_exceeded",
+        "scope": "run",
+        "run_id": "r3",
+        "spent_usd": 0.004,
+        "cap_usd": 0.005,
+    }
     assert up.count == 2
     assert b"SECRET123" not in codes[2][1]
 
@@ -170,7 +176,7 @@ def test_m1_bytes_and_parts_estimate(capstop, up):
 
 def test_m2_max_cap_and_global_ceiling(capstop, up, tmp_path):
     code, body = post(capstop.url, BODY, "m2", 10.01)
-    assert code == 400 and json.loads(body)["error"]["type"] == "cap_above_max" and up.count == 0
+    assert code == 400 and json.loads(body)["error"]["type"] == "cap_above_ceiling" and up.count == 0
     g = Capstop(str(tmp_path), up.url, global_cap_usd=0.0025)
     g.start()
     try:
@@ -271,12 +277,14 @@ def test_n1_reset_charged(capstop, up):
 def test_n1_timeout_charged(up):
     async def go():
         led = Ledger(":memory:")
-        app = make_app(up.url, led, {"test-model": (1000, 2000)}, 1.0, 10, sock_read=(0.2, 0.2))
+        port = free_port()
+        app = make_app(
+            up.url, led, {"test-model": (1000, 2000)}, 1.0, 10, sock_read=(0.2, 0.2), bind_port=port
+        )
         runner = web.AppRunner(app)
         await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
+        site = web.TCPSite(runner, "127.0.0.1", port)
         await site.start()
-        port = site._server.sockets[0].getsockname()[1]
         async with aiohttp.ClientSession() as s:
             r = await s.post(
                 f"http://127.0.0.1:{port}/v1/chat/completions", json=BODY, headers={"X-Run-Id": "t"}
@@ -335,12 +343,20 @@ def test_log_over_cap_matches_runs(capstop, up):
 
 def test_existing_db_chmod(tmp_path):
     db = tmp_path / "old.db"
-    Ledger(str(db))
+    led = Ledger(str(db))
+    led.db.close()
     for f in (db, tmp_path / "old.db-wal", tmp_path / "old.db-shm"):
         if f.exists():
             f.chmod(0o644)
-    Ledger(str(db))
-    assert all(f.stat().st_mode & 0o077 == 0 for f in tmp_path.iterdir())
+    led2 = Ledger(str(db))
+    led2.db.close()
+    modes = []
+    for f in tmp_path.iterdir():
+        try:
+            modes.append(f.stat().st_mode & 0o077)
+        except FileNotFoundError:
+            continue
+    assert db.exists() and all(m == 0 for m in modes)
 
 
 def test_db_private_perms(tmp_path):

@@ -1,0 +1,25 @@
+# Derived Caddy front (T3-23 / S8). Base remains digest-pinned.
+# The official binary carries cap_net_bind_service=ep; exec fails under
+# no-new-privileges (EPERM). Copy the binary without xattrs and listen
+# on 8080/8443 so no bind cap is needed. Run as nobody (65534).
+# caddy-entrypoint.sh derives TLS/HSTS from CAPSTOP_TLS only.
+FROM caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d AS official
+
+FROM caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+
+USER root
+COPY --from=official /usr/bin/caddy /tmp/caddy.bin
+COPY caddy-entrypoint.sh /tmp/caddy-entrypoint.sh
+RUN install -m 0755 /tmp/caddy.bin /usr/bin/caddy \
+    && rm -f /tmp/caddy.bin \
+    && setcap -r /usr/bin/caddy 2>/dev/null || true \
+    && caps="$(getcap /usr/bin/caddy || true)" \
+    && if [ -n "$caps" ]; then echo "file cap remains: $caps" >&2; exit 1; fi \
+    && install -m 0755 /tmp/caddy-entrypoint.sh /usr/local/bin/caddy-entrypoint.sh \
+    && rm -f /tmp/caddy-entrypoint.sh \
+    && chown -R 65534:65534 /data /config \
+    && chmod 755 /data /config
+
+USER 65534:65534
+ENTRYPOINT ["/usr/local/bin/caddy-entrypoint.sh"]
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

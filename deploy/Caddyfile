@@ -1,0 +1,73 @@
+# Capstop HTTPS front (T3-23 / S8). Placeholder domain only.
+# No real host or public certificate until Abhiram approves.
+# Listen on unprivileged 8080/8443 (compose maps host 127.0.0.1:80/443).
+# TLS and HSTS are derived from CAPSTOP_TLS by caddy-entrypoint.sh:
+#   internal → tls internal, no HSTS (offline).
+#   auto|public|acme, or unset → automatic TLS, HSTS on.
+# HTTP→HTTPS on the host stays :80→:443 (explicit redir, not :8443).
+{
+	admin off
+	http_port 8080
+	https_port 8443
+	import /tmp/caddy-global
+}
+
+http://{$CAPSTOP_DOMAIN:capstop.example.com} {
+	redir https://{host}{uri} permanent
+}
+
+# Any other Host (or a bare IP) is rejected, not proxied: without these catch-alls Caddy
+# answers an unmatched Host with 200 and an empty body. The named site blocks above and
+# below are more specific, so only the configured domain reaches Capstop.
+http:// {
+	respond "Misdirected Request: unknown host" 421
+}
+https:// {
+	respond "Misdirected Request: unknown host" 421
+}
+
+{$CAPSTOP_DOMAIN:capstop.example.com} {
+	import /tmp/caddy-tls
+	import /tmp/caddy-hsts
+	request_body {
+		max_size 32MB
+	}
+
+	# /metrics, vendor billing, and unauthenticated /runs/* are not public (S7, S8, A18).
+	handle /metrics* {
+		respond 404
+	}
+	handle /billing* {
+		respond 404
+	}
+	handle /runs* {
+		respond 404
+	}
+
+	# Streams: flush immediately; timeouts at least the 600s upstream sock_read (S8).
+	handle /v1/* {
+		reverse_proxy capstop:8787 {
+			header_up Host {env.CAPSTOP_DOMAIN}
+			flush_interval -1
+			transport http {
+				dial_timeout 10s
+				read_timeout 600s
+				write_timeout 600s
+				keepalive 600s
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy capstop:8787 {
+			header_up Host {env.CAPSTOP_DOMAIN}
+			flush_interval -1
+			transport http {
+				dial_timeout 10s
+				read_timeout 600s
+				write_timeout 600s
+				keepalive 600s
+			}
+		}
+	}
+}

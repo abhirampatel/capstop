@@ -13,3 +13,7 @@ venv/
 *.log
 .env
 BUILD.md
+capstop.token
+# G1: written only by the test image build (--build-arg CAPSTOP_TEST_IMAGE=1)
+capstop/_test_image.py
+data/

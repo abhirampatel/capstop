@@ -1,7 +1,34 @@
 {
-  "_status": "VERIFIED 2026-10-29 against https://platform.openai.com/docs/pricing (Standard tier, text tokens, USD per 1M tokens; read from the page's embedded pricing table). openai.com/api/pricing returned 403. Cached input is billed at the cached_input_per_1m rate (Capstop currently bills all input at input_per_1m, which overestimates = safe). Billing of aborted/cancelled streams: not documented on the pages opened.",
+  "_status": "DRAFT for T2-01, checked 2026-11-10 (IST). USD per 1M text tokens, Standard/paid tier, first-party APIs only (Claude API; Gemini Developer API). OpenAI entries copied unchanged from backend/capstop/prices.json (verified 2026-10-29). Base fields input_per_1m/output_per_1m keep the slice-1 loader working; extra fields are optional.",
+  "_schema": {
+    "input_per_1m/output_per_1m": "base band (prompt <= threshold if long_prompt exists)",
+    "cached_input_per_1m": "Anthropic: cache hit/refresh. Gemini: context-caching price (storage per hour not modelled; in note)",
+    "cache_write_5m_per_1m/cache_write_1h_per_1m": "Anthropic only",
+    "long_prompt": "higher band applies when prompt tokens > threshold_prompt_tokens_exclusive; output also switches band",
+    "alias_of": "this id bills as the named id (Anthropic pre-4.6 aliases; Gemini customtools endpoint)",
+    "scheduled_change": "dated price change or reroute published on the pricing page; not applied automatically",
+    "audio_input_per_1m": "only where the page lists a separate audio rate; audio is out of slice-2 scope"
+  },
+  "_sources": {
+    "anthropic_pricing": "https://docs.anthropic.com/en/docs/about-claude/pricing (page says claude.com/pricing is 'most current'; claude.com not opened)",
+    "anthropic_ids": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations + https://docs.anthropic.com/en/docs/about-claude/models/overview + https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions",
+    "gemini_pricing": "https://ai.google.dev/gemini-api/docs/pricing (redirects to https://aistudio.google.com/docs/pricing)",
+    "gemini_ids": "https://ai.google.dev/gemini-api/docs/models (redirects to https://aistudio.google.com/docs/models)"
+  },
+  "_unverified": [
+    "Gemini ?key= query auth: official doc EXAMPLES still use it (e.g. aistudio.google.com/docs/video-understanding?generate-content=true: ...:generateContent?key=$GEMINI_API_KEY) but the API-key page does not mention it; live acceptance not tested (no keys).",
+    "Gemini 'latest' aliases (e.g. gemini-flash-latest) are hot-swapped by Google; deliberately NOT priced -> unpriced_model.",
+    "Vertex AI / Gemini Enterprise Agent Platform prices: pricing page says they may differ; not opened, not used.",
+    "Anthropic on Bedrock / Google Cloud (Google managed) prices: partner-set; not opened. Regional endpoints +10%, inference_geo='us' 1.1x on Claude 4.6+ (not modelled).",
+    "Anthropic tokenizer: Claude 4.7+ produce ~30% more tokens for the same text (affects Capstop byte-based pre-flight estimate, not prices).",
+    "Claude Mythos Preview (claude-mythos-preview, deprecated) has no row on the pricing page; not priced.",
+    "Gemini image/video/audio token multipliers, grounding fees, Batch/Flex, Anthropic Batch/Fast mode/server-tool fees: not priced (out of scope).",
+    "Whether provider usage fields match invoices (A7): untested.",
+    "Gemini rows confirmed on https://ai.google.dev/gemini-api/docs/pricing (Standard paid tier) on 2026-12-08 carry price_verified=true. gemini-2.5-pro and gemini-2.5-flash have no section on that page and stay price_verified=false."
+  ],
   "models": {
     "gpt-4o": {
+      "provider": "openai",
       "input_per_1m": 2.5,
       "cached_input_per_1m": 1.25,
       "output_per_1m": 10,
@@ -9,6 +36,7 @@
       "checked_date": "2026-10-29"
     },
     "gpt-4o-mini": {
+      "provider": "openai",
       "input_per_1m": 0.15,
       "cached_input_per_1m": 0.075,
       "output_per_1m": 0.6,
@@ -16,6 +44,7 @@
       "checked_date": "2026-10-29"
     },
     "gpt-4.1": {
+      "provider": "openai",
       "input_per_1m": 2,
       "cached_input_per_1m": 0.5,
       "output_per_1m": 8,
@@ -23,6 +52,7 @@
       "checked_date": "2026-10-29"
     },
     "gpt-4.1-mini": {
+      "provider": "openai",
       "input_per_1m": 0.4,
       "cached_input_per_1m": 0.1,
       "output_per_1m": 1.6,
@@ -30,6 +60,7 @@
       "checked_date": "2026-10-29"
     },
     "gpt-4.1-nano": {
+      "provider": "openai",
       "input_per_1m": 0.1,
       "cached_input_per_1m": 0.025,
       "output_per_1m": 0.4,
@@ -37,6 +68,7 @@
       "checked_date": "2026-10-29"
     },
     "gpt-5": {
+      "provider": "openai",
       "input_per_1m": 1.25,
       "cached_input_per_1m": 0.125,
       "output_per_1m": 10,
@@ -44,6 +76,7 @@
       "checked_date": "2026-10-29"
     },
     "gpt-5-mini": {
+      "provider": "openai",
       "input_per_1m": 0.25,
       "cached_input_per_1m": 0.025,
       "output_per_1m": 2,
@@ -51,11 +84,461 @@
       "checked_date": "2026-10-29"
     },
     "gpt-5-nano": {
+      "provider": "openai",
       "input_per_1m": 0.05,
       "cached_input_per_1m": 0.005,
       "output_per_1m": 0.4,
       "source_url": "https://platform.openai.com/docs/pricing",
       "checked_date": "2026-10-29"
+    },
+    "claude-fable-5-2": {
+      "provider": "anthropic",
+      "input_per_1m": 8,
+      "output_per_1m": 40,
+      "cached_input_per_1m": 0.2,
+      "cache_write_5m_per_1m": 10,
+      "cache_write_1h_per_1m": 16,
+      "status": "active",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-mythos-5-2": {
+      "provider": "anthropic",
+      "input_per_1m": 8,
+      "output_per_1m": 40,
+      "cached_input_per_1m": 0.2,
+      "cache_write_5m_per_1m": 10,
+      "cache_write_1h_per_1m": 16,
+      "status": "active",
+      "note": "Limited availability (verification programs only).",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-fable-5-1": {
+      "provider": "anthropic",
+      "input_per_1m": 10,
+      "output_per_1m": 50,
+      "cached_input_per_1m": 0.25,
+      "cache_write_5m_per_1m": 12.5,
+      "cache_write_1h_per_1m": 20,
+      "status": "active",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-mythos-5-1": {
+      "provider": "anthropic",
+      "input_per_1m": 10,
+      "output_per_1m": 50,
+      "cached_input_per_1m": 0.25,
+      "cache_write_5m_per_1m": 12.5,
+      "cache_write_1h_per_1m": 20,
+      "status": "active",
+      "note": "Limited availability (verification programs only).",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-fable-5": {
+      "provider": "anthropic",
+      "input_per_1m": 10,
+      "output_per_1m": 50,
+      "cached_input_per_1m": 1,
+      "cache_write_5m_per_1m": 12.5,
+      "cache_write_1h_per_1m": 20,
+      "status": "active",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-mythos-5": {
+      "provider": "anthropic",
+      "input_per_1m": 10,
+      "output_per_1m": 50,
+      "cached_input_per_1m": 1,
+      "cache_write_5m_per_1m": 12.5,
+      "cache_write_1h_per_1m": 20,
+      "status": "active",
+      "note": "Limited availability (verification programs only).",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-opus-5-5": {
+      "provider": "anthropic",
+      "input_per_1m": 4,
+      "output_per_1m": 20,
+      "cached_input_per_1m": 0.2,
+      "cache_write_5m_per_1m": 5,
+      "cache_write_1h_per_1m": 8,
+      "status": "active",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-opus-5": {
+      "provider": "anthropic",
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cached_input_per_1m": 0.5,
+      "cache_write_5m_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10,
+      "status": "legacy",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-opus-4-8": {
+      "provider": "anthropic",
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cached_input_per_1m": 0.5,
+      "cache_write_5m_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10,
+      "status": "legacy",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-opus-4-7": {
+      "provider": "anthropic",
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cached_input_per_1m": 0.5,
+      "cache_write_5m_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10,
+      "status": "legacy",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-opus-4-6": {
+      "provider": "anthropic",
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cached_input_per_1m": 0.5,
+      "cache_write_5m_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10,
+      "status": "legacy",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-opus-4-5-20251101": {
+      "provider": "anthropic",
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cached_input_per_1m": 0.5,
+      "cache_write_5m_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10,
+      "status": "legacy",
+      "note": "Dated snapshot; alias claude-opus-4-5. Retirement not sooner than 2026-11-24.",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-opus-4-5": {
+      "provider": "anthropic",
+      "input_per_1m": 5,
+      "output_per_1m": 25,
+      "cached_input_per_1m": 0.5,
+      "cache_write_5m_per_1m": 6.25,
+      "cache_write_1h_per_1m": 10,
+      "status": "legacy",
+      "note": "Dated snapshot; alias claude-opus-4-5. Retirement not sooner than 2026-11-24.",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10",
+      "alias_of": "claude-opus-4-5-20251101"
+    },
+    "claude-sonnet-5-5": {
+      "provider": "anthropic",
+      "input_per_1m": 2,
+      "output_per_1m": 10,
+      "cached_input_per_1m": 0.1,
+      "cache_write_5m_per_1m": 2.5,
+      "cache_write_1h_per_1m": 4,
+      "status": "active",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-sonnet-5": {
+      "provider": "anthropic",
+      "input_per_1m": 2,
+      "output_per_1m": 10,
+      "cached_input_per_1m": 0.2,
+      "cache_write_5m_per_1m": 2.5,
+      "cache_write_1h_per_1m": 4,
+      "status": "legacy",
+      "note": "$2/$10 is now the standard price (the planned Sept 2026 rise to $3/$15 was cancelled, per the pricing page footnote).",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-sonnet-4-6": {
+      "provider": "anthropic",
+      "input_per_1m": 3,
+      "output_per_1m": 15,
+      "cached_input_per_1m": 0.3,
+      "cache_write_5m_per_1m": 3.75,
+      "cache_write_1h_per_1m": 6,
+      "status": "legacy",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-sonnet-4-5-20250929": {
+      "provider": "anthropic",
+      "input_per_1m": 3,
+      "output_per_1m": 15,
+      "cached_input_per_1m": 0.3,
+      "cache_write_5m_per_1m": 3.75,
+      "cache_write_1h_per_1m": 6,
+      "status": "deprecated",
+      "note": "Deprecated 2026-09-30; retires 2026-11-30 (then requests fail). Alias claude-sonnet-4-5.",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-sonnet-4-5": {
+      "provider": "anthropic",
+      "input_per_1m": 3,
+      "output_per_1m": 15,
+      "cached_input_per_1m": 0.3,
+      "cache_write_5m_per_1m": 3.75,
+      "cache_write_1h_per_1m": 6,
+      "status": "deprecated",
+      "note": "Deprecated 2026-09-30; retires 2026-11-30 (then requests fail). Alias claude-sonnet-4-5.",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10",
+      "alias_of": "claude-sonnet-4-5-20250929"
+    },
+    "claude-haiku-5-5": {
+      "provider": "anthropic",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.5,
+      "cached_input_per_1m": 0.01,
+      "cache_write_5m_per_1m": 0.125,
+      "cache_write_1h_per_1m": 0.2,
+      "status": "active",
+      "long_prompt": {
+        "threshold_prompt_tokens_exclusive": 100000,
+        "input_per_1m": 0.5,
+        "output_per_1m": 2.5,
+        "cached_input_per_1m": 0.05,
+        "cache_write_5m_per_1m": 0.625,
+        "cache_write_1h_per_1m": 1
+      },
+      "note": "Band chosen by the request's whole prompt length, counting input + cache reads + cache writes; each request priced on its own.",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-haiku-4-5-20251001": {
+      "provider": "anthropic",
+      "input_per_1m": 1,
+      "output_per_1m": 5,
+      "cached_input_per_1m": 0.1,
+      "cache_write_5m_per_1m": 1.25,
+      "cache_write_1h_per_1m": 2,
+      "status": "legacy",
+      "note": "Dated snapshot; alias claude-haiku-4-5.",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10"
+    },
+    "claude-haiku-4-5": {
+      "provider": "anthropic",
+      "input_per_1m": 1,
+      "output_per_1m": 5,
+      "cached_input_per_1m": 0.1,
+      "cache_write_5m_per_1m": 1.25,
+      "cache_write_1h_per_1m": 2,
+      "status": "legacy",
+      "note": "Dated snapshot; alias claude-haiku-4-5.",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "id_source_url": "https://docs.anthropic.com/en/docs/about-claude/model-deprecations",
+      "checked_date": "2026-11-10",
+      "alias_of": "claude-haiku-4-5-20251001"
+    },
+    "gemini-4-argon": {
+      "provider": "gemini",
+      "input_per_1m": 4,
+      "output_per_1m": 20,
+      "cached_input_per_1m": 0.2,
+      "status": "deprecated",
+      "note": "Standard paid tier $4.00 in / $20.00 out / $0.20 cache (Batch, Flex and Contributor are $2/$10/$0.10). Deprecated: from 2026-12-15 API requests route to gemini-4-carbon at Carbon rates. Implicit caching only.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "price_verified": true
+    },
+    "gemini-3.8-flash": {
+      "provider": "gemini",
+      "input_per_1m": 0.75,
+      "output_per_1m": 3.75,
+      "cached_input_per_1m": 0.075,
+      "scheduled_change": {
+        "effective": "2027-01-01",
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "cached_input_per_1m": 0.15
+      },
+      "status": "active",
+      "note": "Cache storage $0.50/1M tok/hr (\u2192 $1.00 on 2027-01-01).",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "price_verified": true
+    },
+    "gemini-3.6-flash": {
+      "provider": "gemini",
+      "input_per_1m": 0.75,
+      "output_per_1m": 3.75,
+      "cached_input_per_1m": 0.075,
+      "scheduled_change": {
+        "effective": "2027-01-01",
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "cached_input_per_1m": 0.15
+      },
+      "status": "active",
+      "note": "Cache storage $0.50/1M tok/hr (\u2192 $1.00 on 2027-01-01).",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "price_verified": true
+    },
+    "gemini-3.5-flash-lite": {
+      "provider": "gemini",
+      "input_per_1m": 0.3,
+      "output_per_1m": 2.5,
+      "cached_input_per_1m": 0.03,
+      "status": "active",
+      "note": "Input price covers text/image/video/audio. Cache storage $1.00/1M tok/hr.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "price_verified": true
+    },
+    "gemini-3.1-flash-lite": {
+      "provider": "gemini",
+      "input_per_1m": 0.25,
+      "output_per_1m": 1.5,
+      "cached_input_per_1m": 0.025,
+      "audio_input_per_1m": 0.5,
+      "status": "active",
+      "note": "Input = text/image/video; audio input $0.50 (cache $0.05). Cache storage $1.00/1M tok/hr.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "price_verified": true
+    },
+    "gemini-3.1-pro-preview": {
+      "provider": "gemini",
+      "input_per_1m": 2,
+      "output_per_1m": 12,
+      "cached_input_per_1m": 0.2,
+      "long_prompt": {
+        "threshold_prompt_tokens_exclusive": 200000,
+        "input_per_1m": 4,
+        "output_per_1m": 18,
+        "cached_input_per_1m": 0.4
+      },
+      "status": "preview",
+      "note": "Paid tier only. Cache storage $4.50/1M tok/hr. Same pricing for gemini-3.1-pro-preview-customtools.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "price_verified": true
+    },
+    "gemini-3.1-pro-preview-customtools": {
+      "provider": "gemini",
+      "input_per_1m": 2,
+      "output_per_1m": 12,
+      "cached_input_per_1m": 0.2,
+      "long_prompt": {
+        "threshold_prompt_tokens_exclusive": 200000,
+        "input_per_1m": 4,
+        "output_per_1m": 18,
+        "cached_input_per_1m": 0.4
+      },
+      "status": "preview",
+      "note": "Paid tier only. Cache storage $4.50/1M tok/hr. Same pricing for gemini-3.1-pro-preview-customtools.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "alias_of": "gemini-3.1-pro-preview",
+      "price_verified": true
+    },
+    "gemini-3-flash-preview": {
+      "provider": "gemini",
+      "input_per_1m": 0.5,
+      "output_per_1m": 3.0,
+      "cached_input_per_1m": 0.05,
+      "audio_input_per_1m": 1.0,
+      "status": "preview",
+      "note": "Input = text/image/video; audio input $1.00 (cache $0.10). Page calls it legacy.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "price_verified": true
+    },
+    "gemini-2.5-pro": {
+      "provider": "gemini",
+      "input_per_1m": 1.25,
+      "output_per_1m": 10,
+      "cached_input_per_1m": 0.125,
+      "long_prompt": {
+        "threshold_prompt_tokens_exclusive": 200000,
+        "input_per_1m": 2.5,
+        "output_per_1m": 15,
+        "cached_input_per_1m": 0.25
+      },
+      "scheduled_change": {
+        "effective": "2026-12-01",
+        "reroute_to": "gemini-3.8-flash"
+      },
+      "status": "deprecated",
+      "note": "Deprecated; access limited to existing users. From 2026-12-01 requests route to gemini-3.8-flash and bill at its rates.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-11-10",
+      "price_verified": false
+    },
+    "gemini-2.5-flash": {
+      "provider": "gemini",
+      "input_per_1m": 0.3,
+      "output_per_1m": 2.5,
+      "cached_input_per_1m": 0.03,
+      "audio_input_per_1m": 1.0,
+      "scheduled_change": {
+        "effective": "2026-12-01",
+        "reroute_to": "gemini-3.5-flash-lite"
+      },
+      "status": "deprecated",
+      "note": "Deprecated; access limited to existing users. Audio input $1.00 (cache $0.10). From 2026-12-01 routes to gemini-3.5-flash-lite at its rates.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-11-10",
+      "price_verified": false
+    },
+    "gemini-2.5-flash-lite": {
+      "provider": "gemini",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.4,
+      "cached_input_per_1m": 0.01,
+      "audio_input_per_1m": 0.3,
+      "status": "unavailable",
+      "note": "Live API on 2026-12-08 returned 404 'no longer available to new users'. Pricing page Standard: $0.10 in / $0.40 out / $0.01 cache; audio input $0.30 (cache $0.03).",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "id_source_url": "https://ai.google.dev/gemini-api/docs/models",
+      "checked_date": "2026-12-08",
+      "price_verified": true
     }
   }
 }

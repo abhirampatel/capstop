@@ -20,4 +20,4 @@ Security tab ("Report a vulnerability").
   go stale.
 
 ## Platforms
-Tested on Linux only. Windows, macOS and the Dockerfile are untested.
+Tested on Linux only. Windows and macOS are untested. The compose stack (Caddy, Capstop and Postgres, via `deploy/stack.sh`) was smoke-tested on Linux on 7 Dec 2026: `up` brought the stack up healthy, `/healthz` and `/readyz` responded, and `down` stopped it. Full QA of the Docker setup is still in progress.

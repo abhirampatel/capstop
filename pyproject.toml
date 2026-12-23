@@ -2,9 +2,9 @@
 name = "capstop"
 version = "0.1.0"
 requires-python = ">=3.11"
-license = "Apache-2.0"
-license-files = ["LICENSE"]
-dependencies = ["aiohttp>=3.12.14,<4"]
+license = "Apache-2.0 AND LicenseRef-Capstop-Commercial"
+license-files = ["LICENSE", "capstop/ee/LICENSE"]
+dependencies = ["aiohttp>=3.12.14,<4", "psycopg[binary]>=3.2,<4"]
 
 [project.optional-dependencies]
 test = ["pytest", "openai", "ruff"]
@@ -21,6 +21,7 @@ include = ["capstop*"]
 
 [tool.setuptools.package-data]
 capstop = ["prices.json"]
+"capstop.ui" = ["index.html", "assets/*.js", "assets/*.css", "assets/*.svg", "assets/fonts/*.woff2", "assets/fonts/*.txt"]
 
 [tool.ruff]
 line-length = 110

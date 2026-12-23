@@ -1,0 +1,85 @@
+SPDX-License-Identifier: LicenseRef-Capstop-Commercial
+
+Capstop Commercial License
+
+Copyright (c) 2026-present Uppula Abhiram Patel. All rights reserved except as granted below.
+
+1. WHAT THIS LICENSE COVERS
+
+1.1 This license applies only to files located in the capstop/ee/ directory (and its subdirectories) of the Capstop source tree, together with any documentation shipped in that directory (the "Commercial Code").
+
+1.2 Every other file in the Capstop source tree is offered under the Apache License, Version 2.0, as stated in the root LICENSE file. Nothing here restricts or changes the rights that the Apache License gives you for those files. The Capstop core runs fully without the Commercial Code.
+
+1.3 "Licensor" means Uppula Abhiram Patel, an individual, and any successor or assignee under section 11.
+
+1.4 "You" means the organisation that obtains or uses the Commercial Code, including every affiliate under common control with it, and any individual acting on its behalf. An individual acting only for themselves counts as one organisation.
+
+1.5 "Production Use" means running the Commercial Code in any environment that sends requests which incur real charges on a provider account. Production Use includes, without limitation, live production systems, staging environments and continuous integration (CI) pipelines whenever they send such requests.
+
+2. FREE USE FOR DEVELOPMENT, TESTING AND EVALUATION
+
+2.1 Without a subscription, you may download, read, run, copy and change the Commercial Code solely to develop, test or evaluate it. This permission has no time limit.
+
+2.2 The permission in section 2.1 never extends to Production Use. Development, testing and evaluation must use fake or mock upstreams, or otherwise send no request that incurs real provider charges.
+
+3. PRODUCTION USE NEEDS A VALID LICENSE KEY
+
+3.1 You may make Production Use of the Commercial Code only while you hold a valid Capstop license key that the Licensor issued to you, and only while you comply with the subscription terms that came with that key.
+
+3.2 One license key covers one organisation only. Within that organisation, a key permits no more running instances than the instance count encoded in the key, and only the plan, features and expiry date encoded in it. Using the Commercial Code beyond those limits is not licensed.
+
+3.3 When your key expires or your subscription lapses or ends, your right to Production Use of the Commercial Code ends at the same moment, with no grace period, and the Commercial Code's features stop. Your rights to the Apache-2.0 core are not affected and the core keeps running. You are not required to delete the Commercial Code files from your systems, but you may not make Production Use of them until you again hold a valid key.
+
+4. LICENSE CHECKS AND KEYS
+
+4.1 You must not remove, disable, bypass, weaken or interfere with any license check, key verification, feature gate or instance limit in the software, and must not hide or alter any part of the Commercial Code that such a check protects.
+
+4.2 You must not generate, forge, share or resell license keys, or use a key issued to someone else.
+
+4.3 You must not alter or remove copyright, license or attribution notices in the Commercial Code.
+
+5. HOSTED SERVICES
+
+5.1 You may not offer the features of the Commercial Code to third parties as a hosted or managed service, whether paid or free, even while you hold a valid license key. Using the Commercial Code to control your own organisation's spending is not a hosted service.
+
+6. CHANGES AND CONTRIBUTIONS
+
+6.1 You may change the Commercial Code for your own organisation's internal use.
+
+6.2 Any change to, or work derived from, the Commercial Code remains Commercial Code under this license and may be put into Production Use only under a valid license key.
+
+6.3 You may not publish, distribute, sublicense, sell, rent or otherwise make the Commercial Code, or any change to it, available to anyone outside your organisation, except where the Licensor has agreed in writing.
+
+6.4 The Licensor accepts contributions or patches to the Commercial Code only from a contributor who has signed the Licensor's contributor license agreement. Submitting a patch without a signed agreement grants the Licensor no rights in it and obliges the Licensor to nothing.
+
+7. RIGHTS NOT GRANTED
+
+7.1 The Licensor keeps all rights not expressly given in this license. No trademark rights in the name "Capstop" are granted.
+
+8. NO WARRANTY
+
+8.1 The Commercial Code is supplied "as is" and "as available". To the fullest extent the law allows, the Licensor gives no warranty or condition of any kind, whether express, implied or statutory, including any about fitness for a purpose, merchantability, accuracy, non-infringement, or that budgets or caps will always prevent spending.
+
+9. LIMITATION OF LIABILITY
+
+9.1 To the fullest extent the law allows, the Licensor is not liable for any indirect, incidental, special, consequential or punitive loss, or for lost profits, lost data, or provider charges you incur, arising from this license or the Commercial Code, even if warned of the possibility.
+
+9.2 The Licensor's total liability on all claims arising from this license or the Commercial Code is capped at the fees you paid for your license key during the twelve months before the claim arose.
+
+10. BREACH AND TERMINATION
+
+10.1 If you breach this license, the Licensor may send you written notice describing the breach. If you have not fully cured the breach within thirty (30) days after receiving that notice, all your rights under this license end at the close of that period.
+
+10.2 On termination you must stop all Production Use of the Commercial Code. Sections 4, 5, 6.3, 7, 8, 9, 11, 12 and 13 continue to apply after termination.
+
+11. ASSIGNMENT
+
+11.1 The Licensor may assign or transfer this license, and all rights and obligations under it, to any successor entity, including a company the Licensor forms or controls, without your consent. You may not assign or transfer this license or any key without the Licensor's prior written consent.
+
+12. THIRD-PARTY COMPONENTS
+
+12.1 Third-party software included with or required by the Commercial Code stays under the license chosen by its owner. This license does not change those terms.
+
+13. GOVERNING LAW AND JURISDICTION
+
+13.1 This license is governed by the laws of India. The courts at Hyderabad, Telangana, have exclusive jurisdiction over any dispute arising from or relating to this license or the Commercial Code.

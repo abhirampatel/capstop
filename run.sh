@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-command setup + run for capstop (tested on Linux only; macOS and Windows UNTESTED).
-#   ./run.sh                -> capstop serve (needs CAPSTOP_UPSTREAM, default https://api.openai.com)
+#   ./run.sh                -> capstop serve on 127.0.0.1:8787 (CAPSTOP_UPSTREAM, default https://api.openai.com)
+#                              DB and dashboard token live in ./data (override: CAPSTOP_DATA_DIR)
 #   ./run.sh fake           -> no-key demo: capstop fake on :9999 + capstop serve on :8787 pointed at it
 #   ./run.sh setup          -> only create/refresh the venv
 # Extra args after the mode are passed to `capstop serve`.
@@ -9,6 +10,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="${CAPSTOP_VENV:-$HERE/.venv}"
 PY="${PYTHON:-python3}"
+DATA="${CAPSTOP_DATA_DIR:-$HERE/data}"
 LOCK="$HERE/requirements.lock"
 STAMP="$VENV/.lock.sha256"
 
@@ -41,14 +43,16 @@ setup() {
   echo "$want" > "$STAMP"
 }
 
+datadir() { (umask 077; mkdir -p "$DATA"); }
+
 mode="${1:-serve}"; [ $# -gt 0 ] && shift
 case "$mode" in
   setup) setup ;;
   serve)
-    setup
-    exec "$VENV/bin/capstop" serve --upstream "${CAPSTOP_UPSTREAM:-https://api.openai.com}" "$@" ;;
+    setup; datadir
+    exec "$VENV/bin/capstop" serve --db "$DATA/capstop.db" --upstream "${CAPSTOP_UPSTREAM:-https://api.openai.com}" "$@" ;;
   fake)
-    setup
+    setup; datadir
     FAKE_PORT="${CAPSTOP_FAKE_PORT:-9999}"
     "$VENV/bin/capstop" fake --port "$FAKE_PORT" &
     FAKE_PID=$!
@@ -59,7 +63,7 @@ case "$mode" in
       sleep 0.1
     done
     echo "run.sh: fake upstream on 127.0.0.1:$FAKE_PORT (pid $FAKE_PID)" >&2
-    "$VENV/bin/capstop" serve --upstream "http://127.0.0.1:$FAKE_PORT" "$@" ;;
-  -h|--help|help) sed -n '2,7p' "$0" ;;
+    "$VENV/bin/capstop" serve --db "$DATA/capstop.db" --upstream "http://127.0.0.1:$FAKE_PORT" --anthropic-upstream "http://127.0.0.1:$FAKE_PORT" --gemini-upstream "http://127.0.0.1:$FAKE_PORT" "$@" ;;
+  -h|--help|help) sed -n '2,9p' "$0" ;;
   *) die "unknown mode '$mode' (use: serve | fake | setup)" ;;
 esac

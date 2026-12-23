@@ -1,0 +1,326 @@
+# Capstop compose. All published ports are 127.0.0.1 only.
+# Profiles:
+#   default   — one Capstop, SQLite, http://127.0.0.1:8787
+#   postgres  — Capstop + Postgres 17, CAPSTOP_LEDGER=postgres
+#               (POSTGRES_PASSWORD required, no host port)
+#   multi     — 3 instances on 127.0.0.1:8791-8793 + Postgres
+#               (POSTGRES_PASSWORD required, no host port)
+#   test      — fake upstream + Capstop on 127.0.0.1:8787; EVERY provider upstream
+#               (OpenAI, Anthropic, Gemini) is pinned to the fake on
+#               http://127.0.0.1:9999 and cannot be overridden from .env
+#   https     — Caddy on 127.0.0.1:80/443 -> Capstop on Postgres (no host port, H8);
+#               an unknown Host is rejected with 421 by the Caddyfile catch-all.
+#               One command: deploy/stack.sh up (or `make up`)
+#
+# Default `docker compose up` starts nothing: every service has an explicit
+# profile so `--profile test` does not also bind the SQLite service on 8787.
+#   docker compose --profile default up -d
+#   docker compose --profile test up -d
+#   docker compose --profile postgres up -d
+#   docker compose --profile multi up -d
+#   docker compose --profile https up -d
+#
+# The compose project uses a fixed subnet 172.28.0.0/24. Caddy is pinned at
+# 172.28.0.10 so the https profile can set CAPSTOP_TRUSTED_PROXY to that /32
+# (H1 / C6 / G6) instead of the whole bridge.
+
+name: capstop
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+# Digest pins used below:
+#   python:3.13.5-slim-bookworm@sha256:4c2cf9917bd1cbacc5e9b07320025bdb7cdf2df7b0ceaccb55e9dd7e30987419
+#   postgres:17-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
+#   caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+#   (used as FROM in deploy/Dockerfile.caddy; compose builds capstop-caddy:s3)
+#   prom/prometheus@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+# The Prometheus image is pinned; it is not started by these profiles.
+x-capstop-build: &capstop-build
+  context: ..
+  dockerfile: Dockerfile
+
+x-capstop-security: &capstop-security
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  user: "10001:10001"
+  mem_limit: 512m
+
+x-capstop-env-base: &capstop-env-base
+  CAPSTOP_LOG_FORMAT: ${CAPSTOP_LOG_FORMAT:-text}
+  CAPSTOP_METRICS: ${CAPSTOP_METRICS:-off}
+  CAPSTOP_BILLING: ${CAPSTOP_BILLING:-off}
+  CAPSTOP_RESERVATION_TTL_S: ${CAPSTOP_RESERVATION_TTL_S:-900}
+  CAPSTOP_UPSTREAM_READ_TIMEOUT_S: ${CAPSTOP_UPSTREAM_READ_TIMEOUT_S:-600}
+  CAPSTOP_UPSTREAM_STREAM_TIMEOUT_S: ${CAPSTOP_UPSTREAM_STREAM_TIMEOUT_S:-}
+  CAPSTOP_UPSTREAM_CONNECT_TIMEOUT_S: ${CAPSTOP_UPSTREAM_CONNECT_TIMEOUT_S:-10}
+  CAPSTOP_INSTANCE_TTL_S: ${CAPSTOP_INSTANCE_TTL_S:-45}
+  CAPSTOP_DASHBOARD_TOKEN: ${CAPSTOP_DASHBOARD_TOKEN:-}
+  CAPSTOP_LICENSE: ${CAPSTOP_LICENSE:-}
+  CAPSTOP_LICENSE_FILE: ${CAPSTOP_LICENSE_FILE:-}
+
+# Every provider upstream the app reads (capstop/config.py: upstream, anthropic_upstream,
+# gemini_upstream). Empty Anthropic/Gemini values mean the built-in provider default, so no
+# provider host is written in deploy/. Set all three to a mock for any test run.
+x-capstop-upstreams: &capstop-upstreams
+  CAPSTOP_UPSTREAM: ${CAPSTOP_UPSTREAM:-https://api.openai.com}
+  CAPSTOP_ANTHROPIC_UPSTREAM: ${CAPSTOP_ANTHROPIC_UPSTREAM:-}
+  CAPSTOP_GEMINI_UPSTREAM: ${CAPSTOP_GEMINI_UPSTREAM:-}
+
+# The image CMD is `--upstream <openai>`, and a CLI flag beats env, which would
+# silently ignore CAPSTOP_UPSTREAM. Replace CMD with a no-op flag (same --db as the
+# ENTRYPOINT) so the upstream env above is what the process uses. `command: []` does
+# not clear CMD in Compose.
+x-capstop-command: &capstop-command ["--db", "/data/capstop.db"]
+
+# Fail safe for test stacks built on these profiles: when CAPSTOP_UPSTREAM is
+# a loopback mock, an unset/empty Anthropic or Gemini upstream follows it instead of falling
+# back to the real provider. A real (https) CAPSTOP_UPSTREAM changes nothing. Same argv as
+# the image ENTRYPOINT (backend/Dockerfile); "$@" is the service command.
+x-capstop-entrypoint: &capstop-entrypoint
+  - /bin/sh
+  - -c
+  - |
+    case "$${CAPSTOP_UPSTREAM:-}" in
+      http://127.0.0.1:*|http://localhost:*|http://\[::1\]:*)
+        export CAPSTOP_ANTHROPIC_UPSTREAM="$${CAPSTOP_ANTHROPIC_UPSTREAM:-$$CAPSTOP_UPSTREAM}"
+        export CAPSTOP_GEMINI_UPSTREAM="$${CAPSTOP_GEMINI_UPSTREAM:-$$CAPSTOP_UPSTREAM}" ;;
+    esac
+    exec capstop serve --host 0.0.0.0 --allow-remote --db /data/capstop.db "$$@"
+  - capstop-entry
+
+# test profile: all upstreams on the fake (shared netns, loopback). Literals, not ${...},
+# so no .env value can point a test container at a real provider; the CLI flags repeat
+# them because CLI beats env (an injected env var cannot redirect either).
+x-capstop-test-upstreams: &capstop-test-upstreams
+  CAPSTOP_UPSTREAM: http://127.0.0.1:9999
+  CAPSTOP_ANTHROPIC_UPSTREAM: http://127.0.0.1:9999
+  CAPSTOP_GEMINI_UPSTREAM: http://127.0.0.1:9999
+
+services:
+  capstop:
+    profiles: ["default", "postgres"]
+    build: *capstop-build
+    <<: *capstop-security
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - capstop-data:/data
+    entrypoint: *capstop-entrypoint
+    command: *capstop-command
+    environment:
+      <<: [*capstop-env-base, *capstop-upstreams]
+      CAPSTOP_LEDGER: ${CAPSTOP_LEDGER:-sqlite}
+      CAPSTOP_DATABASE_URL: ${CAPSTOP_DATABASE_URL:-}
+      CAPSTOP_PUBLIC_ORIGIN: ${CAPSTOP_PUBLIC_ORIGIN:-http://127.0.0.1:8787}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+    restart: unless-stopped
+
+  capstop-test:
+    profiles: ["test"]
+    build: *capstop-build
+    <<: *capstop-security
+    # Share the fake's netns so the upstream can be http://127.0.0.1:9999
+    # (http is allowed only for loopback hosts, not the name "fake").
+    network_mode: "service:fake"
+    volumes:
+      - capstop-data:/data
+    environment:
+      <<: [*capstop-env-base, *capstop-test-upstreams]
+      CAPSTOP_LEDGER: sqlite
+      CAPSTOP_PUBLIC_ORIGIN: http://127.0.0.1:8787
+    command:
+      - --upstream
+      - http://127.0.0.1:9999
+      - --anthropic-upstream
+      - http://127.0.0.1:9999
+      - --gemini-upstream
+      - http://127.0.0.1:9999
+    depends_on:
+      fake:
+        condition: service_started
+    restart: unless-stopped
+
+  capstop-https:
+    profiles: ["https"]
+    build: *capstop-build
+    <<: *capstop-security
+    # No host ports: reachable only on the internal compose network (H8).
+    hostname: capstop
+    networks:
+      default:
+        aliases: [capstop]
+    volumes:
+      - capstop-data:/data
+    entrypoint: *capstop-entrypoint
+    command: *capstop-command
+    environment:
+      <<: [*capstop-env-base, *capstop-upstreams]
+      CAPSTOP_LEDGER: postgres
+      CAPSTOP_DATABASE_URL: postgres://${POSTGRES_USER:-capstop}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-capstop}
+      CAPSTOP_PUBLIC_ORIGIN: ${CAPSTOP_PUBLIC_ORIGIN:-https://localhost}
+      CAPSTOP_TRUSTED_PROXY: ${CAPSTOP_TRUSTED_PROXY:-172.28.0.10/32}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  capstop-1:
+    profiles: ["multi"]
+    build: *capstop-build
+    <<: *capstop-security
+    ports:
+      - "127.0.0.1:8791:8787"
+    volumes:
+      - capstop-data:/data
+    entrypoint: *capstop-entrypoint
+    command: *capstop-command
+    environment:
+      <<: [*capstop-env-base, *capstop-upstreams]
+      CAPSTOP_LEDGER: postgres
+      CAPSTOP_DATABASE_URL: postgres://${POSTGRES_USER:-capstop}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-capstop}
+      CAPSTOP_PUBLIC_ORIGIN: ${CAPSTOP_PUBLIC_ORIGIN:-http://127.0.0.1:8791}
+      CAPSTOP_INSTANCE_ID: capstop-1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  capstop-2:
+    profiles: ["multi"]
+    build: *capstop-build
+    <<: *capstop-security
+    ports:
+      - "127.0.0.1:8792:8787"
+    volumes:
+      - capstop-data:/data
+    entrypoint: *capstop-entrypoint
+    command: *capstop-command
+    environment:
+      <<: [*capstop-env-base, *capstop-upstreams]
+      CAPSTOP_LEDGER: postgres
+      CAPSTOP_DATABASE_URL: postgres://${POSTGRES_USER:-capstop}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-capstop}
+      CAPSTOP_PUBLIC_ORIGIN: ${CAPSTOP_PUBLIC_ORIGIN:-http://127.0.0.1:8792}
+      CAPSTOP_INSTANCE_ID: capstop-2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  capstop-3:
+    profiles: ["multi"]
+    build: *capstop-build
+    <<: *capstop-security
+    ports:
+      - "127.0.0.1:8793:8787"
+    volumes:
+      - capstop-data:/data
+    entrypoint: *capstop-entrypoint
+    command: *capstop-command
+    environment:
+      <<: [*capstop-env-base, *capstop-upstreams]
+      CAPSTOP_LEDGER: postgres
+      CAPSTOP_DATABASE_URL: postgres://${POSTGRES_USER:-capstop}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-capstop}
+      CAPSTOP_PUBLIC_ORIGIN: ${CAPSTOP_PUBLIC_ORIGIN:-http://127.0.0.1:8793}
+      CAPSTOP_INSTANCE_ID: capstop-3
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  fake:
+    profiles: ["test"]
+    build: *capstop-build
+    <<: *capstop-security
+    mem_limit: 256m
+    entrypoint: ["capstop", "fake", "--host", "0.0.0.0", "--port", "9999"]
+    ports:
+      - "127.0.0.1:9999:9999"
+      - "127.0.0.1:8787:8787"
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+
+  postgres:
+    profiles: ["postgres", "multi", "https"]
+    image: postgres:17-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
+    mem_limit: 1g
+    command: ["postgres", "-c", "shared_buffers=128MB"]
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-capstop}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-capstop}
+    # No host port: Capstop reaches postgres:5432 on the compose network only (M1).
+    volumes:
+      - capstop-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  caddy:
+    profiles: ["https"]
+    # Derived image strips cap_net_bind_service from the digest-pinned official
+    # binary so exec works under cap_drop + no-new-privileges. Listens on
+    # 8080/8443 (Caddyfile http_port/https_port); host stays 127.0.0.1:80/443.
+    build:
+      context: .
+      dockerfile: Dockerfile.caddy
+    image: capstop-caddy:s3
+    user: "65534:65534"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    ports:
+      - "127.0.0.1:80:8080"
+      - "127.0.0.1:443:8443"
+    # Admin API is "admin off" in the Caddyfile; 2019 is not published.
+    # TLS and HSTS come only from CAPSTOP_TLS, via caddy-entrypoint.sh.
+    # Unset CAPSTOP_TLS is the public/auto profile.
+    environment:
+      CAPSTOP_DOMAIN: ${CAPSTOP_DOMAIN:-capstop.example.com}
+      CAPSTOP_TLS: ${CAPSTOP_TLS:-}
+    networks:
+      default:
+        ipv4_address: 172.28.0.10
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - capstop-caddy-data:/data
+      - capstop-caddy-config:/config
+    tmpfs:
+      - /tmp
+    depends_on:
+      - capstop-https
+    restart: unless-stopped
+
+volumes:
+  capstop-data:
+  capstop-pgdata:
+  capstop-caddy-data:
+  capstop-caddy-config:

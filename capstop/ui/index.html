@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--CAPSTOP_TOKEN_META-->
+<title>Capstop — local dashboard</title>
+<link rel="icon" href="/ui/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/assets/app.css">
+<script type="module" src="/ui/assets/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="remote-banner" id="remote-banner" role="status" hidden>
+  <div class="inner"><strong>WARNING:</strong> bound off-loopback; the dashboard token will not be embedded; /runs and /ui are reachable on this address</div>
+</div>
+
+<div id="app" hidden>
+<header class="top">
+  <div class="inner">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><polygon points="59.72,43.48 43.48,59.72 20.52,59.72 4.28,43.48 4.28,20.52 20.52,4.28 43.48,4.28 59.72,20.52"/><line x1="1" y1="24.6" x2="63" y2="24.6"/></svg>
+      <h1>Capstop</h1>
+    </div>
+    <div class="meta">
+      <div class="proc" id="proc">—</div>
+      <div class="chips" id="providers" aria-label="Providers"></div>
+      <div class="actions">
+        <button class="btn ghost" type="button" id="btn-refresh">Refresh</button>
+        <button class="btn" type="button" id="btn-budgets">Edit budgets</button>
+        <button class="btn ghost" type="button" id="btn-alerts">Alert settings</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <div class="banner" id="net-banner" role="alert" hidden>
+    <h2>Couldn’t reach the Capstop process</h2>
+    <p>The last request (<span class="codepath" id="net-path">GET /api/status</span>) failed on the network. Is the process running at the loopback address? The tables show the last good data.</p>
+    <button class="btn" type="button" id="btn-retry">Retry</button>
+  </div>
+
+  <section class="month" id="sec-month" aria-labelledby="h-month" aria-busy="true">
+    <div class="sh">
+      <div>
+        <div class="k">01 · This month</div>
+        <h2 id="h-month">This month</h2>
+      </div>
+      <div class="period">
+        <button type="button" id="m-prev" aria-label="Previous month">←</button>
+        <span id="m-period" aria-live="polite">—</span>
+        <button type="button" id="m-next" aria-label="Next month">→</button>
+      </div>
+    </div>
+    <div id="month-body"><span class="vh">Loading</span><div class="sk lg"></div><div class="sk"></div></div>
+  </section>
+
+  <section aria-labelledby="h-agents" id="sec-agents" aria-busy="true">
+    <div class="sh">
+      <div>
+        <div class="k">02 · Agents</div>
+        <h2 id="h-agents">Agents</h2>
+      </div>
+    </div>
+    <div class="tbl-wrap" id="agents-body"><span class="vh">Loading</span><div class="sk row"></div><div class="sk row"></div><div class="sk row"></div></div>
+    <nav class="pager" id="agents-pager" aria-label="Agents pages" hidden>
+      <button class="btn ghost" type="button" data-pg="prev">Previous</button>
+      <span class="pg-info"></span>
+      <button class="btn ghost" type="button" data-pg="next">Next</button>
+    </nav>
+  </section>
+
+  <section aria-labelledby="h-runs" id="sec-runs" aria-busy="true">
+    <div class="sh">
+      <div>
+        <div class="k">03 · Runs</div>
+        <h2 id="h-runs" tabindex="-1">Runs</h2>
+      </div>
+      <div class="sh-tools">
+        <div class="filter" id="run-filter" hidden>
+          <span>Filtered by agent</span>
+          <span class="chip"><span id="filter-id" class="mono"></span><button type="button" id="filter-clear" aria-label="Clear agent filter">×</button></span>
+        </div>
+        <label class="limit">Rows per page
+          <select id="runs-limit">
+            <option value="25">25</option>
+            <option value="100" selected>100</option>
+            <option value="1000">1000</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="tbl-wrap" id="runs-body"><span class="vh">Loading</span><div class="sk row"></div><div class="sk row"></div><div class="sk row"></div></div>
+    <nav class="pager" id="runs-pager" aria-label="Runs pages" hidden>
+      <button class="btn ghost" type="button" data-pg="prev">Previous</button>
+      <span class="pg-info"></span>
+      <button class="btn ghost" type="button" data-pg="next">Next</button>
+    </nav>
+  </section>
+
+  <section aria-labelledby="h-alerts" id="sec-alerts" aria-busy="true">
+    <div class="sh">
+      <div>
+        <div class="k">04 · Recent alerts</div>
+        <h2 id="h-alerts">Recent alerts</h2>
+      </div>
+    </div>
+    <div class="tbl-wrap" id="alerts-body"><span class="vh">Loading</span><div class="sk row"></div><div class="sk row"></div></div>
+    <nav class="pager" id="alerts-pager" aria-label="Alerts pages" hidden>
+      <button class="btn ghost" type="button" data-pg="prev">Previous</button>
+      <span class="pg-info"></span>
+      <button class="btn ghost" type="button" data-pg="next">Next</button>
+    </nav>
+  </section>
+
+  <section aria-labelledby="h-license" id="sec-license" aria-busy="true">
+    <div class="sh">
+      <div>
+        <div class="k">05 · License</div>
+        <h2 id="h-license">License</h2>
+      </div>
+    </div>
+    <div id="license-body"><span class="vh">Loading</span><div class="sk lg"></div><div class="sk"></div></div>
+    <form class="lic-form" id="form-license" novalidate>
+      <label class="f" for="f-license"><span>Install a license key</span></label>
+      <div class="row">
+        <input type="password" id="f-license" name="license" autocomplete="off" spellcheck="false" aria-describedby="f-license-err lic-note">
+        <button class="btn" type="submit" id="btn-install">Install key</button>
+      </div>
+      <p class="err" id="f-license-err" role="alert" hidden></p>
+      <p class="ok" id="lic-ok" role="status" hidden></p>
+      <p class="note" id="lic-note">The key is sent once to <span class="codepath">POST /api/license</span>, checked offline, and saved only if it is valid. It is never shown again, and the field is cleared when you install. You can also set <span class="codepath">CAPSTOP_LICENSE</span> or <span class="codepath">CAPSTOP_LICENSE_FILE</span>.</p>
+    </form>
+  </section>
+
+  <section aria-labelledby="h-teams" id="sec-teams" aria-busy="true">
+    <div class="sh">
+      <div>
+        <div class="k">06 · Team budgets</div>
+        <h2 id="h-teams" tabindex="-1">Team budgets</h2>
+      </div>
+    </div>
+    <div id="teams-locked" hidden>
+      <h3 class="locked-h">Not active on this license</h3>
+      <p class="lead" id="teams-locked-copy">Team budgets is a paid feature. It is not active on this license. Free features are unaffected.</p>
+      <p class="note mono" id="teams-locked-api" hidden></p>
+    </div>
+    <div id="teams-active" hidden>
+      <div class="tbl-wrap" id="teams-body"></div>
+      <nav class="pager" id="teams-pager" aria-label="Teams pages" hidden>
+        <button class="btn ghost" type="button" data-pg="prev">Previous</button>
+        <span class="pg-info"></span>
+        <button class="btn ghost" type="button" data-pg="next">Next</button>
+      </nav>
+      <form class="team" id="form-team" novalidate>
+        <h3 id="team-form-title">Add or edit a team</h3>
+        <p class="note">PUT /api/teams/{team_id}. 0 = block all spend. An agent belongs to at most one team. There is no delete.</p>
+        <div class="form-err" id="team-err" role="alert" hidden></div>
+        <div class="row2">
+          <div>
+            <label class="f" for="t-id"><span>team_id</span></label>
+            <input type="text" id="t-id" name="team_id" autocomplete="off" spellcheck="false" maxlength="64" aria-describedby="t-id-err">
+            <p class="err" id="t-id-err" role="alert" hidden></p>
+          </div>
+          <div>
+            <label class="f" for="t-cap"><span class="lab-row">cap_usd <em class="max" id="max-team"></em></span></label>
+            <input type="text" id="t-cap" name="cap_usd" inputmode="decimal" aria-describedby="t-cap-err">
+            <p class="err" id="t-cap-err" role="alert" hidden></p>
+          </div>
+        </div>
+        <label class="f" for="t-agents"><span>agent_ids (comma or space separated; replaces the list)</span></label>
+        <input type="text" id="t-agents" name="agent_ids" autocomplete="off" spellcheck="false" aria-describedby="t-agents-err">
+        <p class="err" id="t-agents-err" role="alert" hidden></p>
+        <button class="btn" type="submit" id="btn-save-team">Save team</button>
+        <button class="btn ghost" type="button" id="btn-new-team">New team</button>
+        <span class="saving" id="team-saving" aria-live="polite"></span>
+      </form>
+    </div>
+  </section>
+
+  <div class="foot">
+    <span id="foot-mode">Loopback only · no accounts</span>
+    <span>Data from GET /api/* on this process</span>
+  </div>
+</main>
+</div>
+
+<div class="panel-err" id="err-403" hidden>
+  <div class="brand">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><polygon points="59.72,43.48 43.48,59.72 20.52,59.72 4.28,43.48 4.28,20.52 20.52,4.28 43.48,4.28 59.72,20.52"/><line x1="1" y1="24.6" x2="63" y2="24.6"/></svg>
+    <h1>Capstop</h1>
+  </div>
+  <p class="code">403</p>
+  <h2>forbidden</h2>
+  <p>This request was rejected. The dashboard token is missing or wrong, or a write failed the Origin / Referer check. Caps were not changed.</p>
+  <p>The token is generated when the process starts, printed on stderr, and written to <span class="codepath">capstop.token</span>.</p>
+  <p>Under the default loopback bind, <span class="codepath">/ui</span> embeds it only when the peer is loopback and Host is a loopback name. Under <span class="codepath">--allow-remote</span> it is never embedded: paste it instead.</p>
+  <p>Capstop has no accounts.</p>
+  <button class="btn" type="button" id="btn-retry-403">Retry</button>
+</div>
+
+<div class="panel-err" id="err-net" hidden>
+  <div class="brand">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><polygon points="59.72,43.48 43.48,59.72 20.52,59.72 4.28,43.48 4.28,20.52 20.52,4.28 43.48,4.28 59.72,20.52"/><line x1="1" y1="24.6" x2="63" y2="24.6"/></svg>
+    <h1>Capstop</h1>
+  </div>
+  <p class="code">network</p>
+  <h2>Couldn’t reach the process</h2>
+  <p>The first request (<span class="codepath">GET /api/status</span>) failed on the network. Is the Capstop process running at the loopback address (default <span class="codepath">http://127.0.0.1:8787</span>)?</p>
+  <button class="btn" type="button" id="btn-retry-net">Retry</button>
+</div>
+
+<section class="paste" id="paste" aria-labelledby="paste-title" hidden>
+  <div class="brand">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><polygon points="59.72,43.48 43.48,59.72 20.52,59.72 4.28,43.48 4.28,20.52 20.52,4.28 43.48,4.28 59.72,20.52"/><line x1="1" y1="24.6" x2="63" y2="24.6"/></svg>
+    <h1>Capstop</h1>
+  </div>
+  <h2 id="paste-title">Dashboard token</h2>
+  <p class="lead">This page has no embedded token, so the process was started with <span class="codepath">--allow-remote</span> (or this page was not opened from a loopback address).</p>
+  <p class="lead">Paste the token from stderr or from <span class="codepath">capstop.token</span>. This is not a login. Capstop has no accounts.</p>
+  <form id="form-token" novalidate>
+    <label class="f" for="f-token"><span>Token</span></label>
+    <div class="row">
+      <input type="password" id="f-token" name="token" autocomplete="off" spellcheck="false" aria-describedby="token-err token-note">
+      <button class="btn" type="submit" id="btn-use-token">Use token</button>
+      <button class="btn ghost" type="button" id="btn-clear-token">Clear</button>
+    </div>
+    <p class="err" id="token-err" role="alert" hidden>The token was rejected (403 forbidden). A missing or wrong dashboard token does not change state. Check capstop.token and try again.</p>
+    <p class="note" id="token-note">Sent as the <span class="codepath">Authorization: Bearer</span> header on every <span class="codepath">/api/*</span> request. Held in this tab’s memory only — never localStorage, never a cookie, never the URL.</p>
+  </form>
+</section>
+
+<dialog class="dlg" id="dlg" aria-labelledby="dlg-title">
+  <div class="dlg-h">
+    <h2 id="dlg-title">Edit</h2>
+    <button class="btn ghost" type="button" id="dlg-close">Close</button>
+  </div>
+  <div class="discard" id="discard" role="alertdialog" aria-labelledby="discard-q" hidden>
+    <span id="discard-q">Discard unsaved changes?</span>
+    <button class="btn" type="button" id="discard-yes">Discard</button>
+    <button class="btn ghost" type="button" id="discard-no">Keep editing</button>
+  </div>
+  <div class="grid2">
+    <form class="col" id="form-budgets" novalidate>
+      <h3>Budgets</h3>
+      <p class="ep">GET / PUT /api/budgets</p>
+      <div class="form-err" id="bud-err" role="alert" hidden></div>
+      <label class="f" for="f-tz"><span>Timezone</span></label>
+      <input type="text" id="f-tz" name="timezone" autocomplete="off" spellcheck="false" aria-describedby="f-tz-err tz-note">
+      <p class="err" id="f-tz-err" role="alert" hidden></p>
+      <p class="note" id="tz-note">IANA name (UTC allowed). Applies from the next reservation; history is not rewritten.</p>
+
+      <label class="f" for="f-drc"><span class="lab-row">Default run cap (USD) <em class="max" id="max-drc"></em></span></label>
+      <input type="text" id="f-drc" name="default_run_cap_usd" inputmode="decimal" aria-describedby="f-drc-err drc-note">
+      <p class="err" id="f-drc-err" role="alert" hidden></p>
+      <p class="note" id="drc-note">0 = block all spend. A run cap is fixed on the first call of that run; this does not edit existing runs.</p>
+
+      <label class="f" for="f-gc"><span class="lab-row">Global cap (USD) <em class="max" id="max-gc"></em></span></label>
+      <input type="text" id="f-gc" name="global_cap_usd" inputmode="decimal" aria-describedby="f-gc-err gc-note">
+      <p class="err" id="f-gc-err" role="alert" hidden></p>
+      <p class="note" id="gc-note">0 = block all spend. Process-wide; not reset on month rollover.</p>
+
+      <label class="f" for="f-mc"><span class="lab-row">Month cap (USD) <em class="max" id="max-mc"></em></span></label>
+      <input type="text" id="f-mc" name="month_cap_usd" inputmode="decimal" aria-describedby="f-mc-err mc-note">
+      <p class="err" id="f-mc-err" role="alert" hidden></p>
+      <label class="check"><input type="checkbox" id="f-mc-none"> No monthly cap (sends month_cap_usd: null)</label>
+      <p class="note" id="mc-note">0 = block all spend. Empty or “No monthly cap” clears the month scope only. This is the configured cap, not a past period’s.</p>
+
+      <p class="k agents-k">Agent caps <em class="max" id="max-ag"></em></p>
+      <div class="agents-ed" id="f-agents"></div>
+      <div class="add">
+        <input type="text" id="f-new-id" placeholder="agent_id" aria-label="New agent id" maxlength="200" autocomplete="off" spellcheck="false">
+        <input type="text" id="f-new-cap" placeholder="cap_usd" inputmode="decimal" aria-label="New agent cap">
+        <button class="btn ghost" type="button" id="f-add">Add</button>
+      </div>
+      <p class="err" id="f-ag-err" role="alert" hidden></p>
+      <p class="note">0 = block all spend. Unknown agent_id is created on save. There is no delete-agent route.</p>
+      <button class="btn" type="submit" id="btn-save-bud">Save budgets</button>
+      <span class="saving" id="bud-saving" aria-live="polite"></span>
+    </form>
+    <form class="col" id="form-alerts" novalidate>
+      <h3>Alert settings</h3>
+      <p class="ep">GET / PUT /api/alerts/config</p>
+      <div class="form-err" id="al-err" role="alert" hidden></div>
+      <label class="f" for="f-hook"><span>Webhook URL</span></label>
+      <input type="text" id="f-hook" name="webhook_url" autocomplete="off" spellcheck="false" placeholder="https: or http://127.0.0.1" aria-describedby="f-hook-err hook-note">
+      <p class="err" id="f-hook-err" role="alert" hidden></p>
+      <p class="note" id="hook-note">Empty turns it off. Otherwise https: or http://127.0.0.1 only (no file:, no link-local or metadata IPs). Webhook and desktop default off.</p>
+      <label class="check"><input type="checkbox" id="f-desk" name="desktop"> Desktop notification</label>
+      <p class="note">Thresholds are 50, 80 and 100% per scope and are not configurable here.</p>
+      <button class="btn" type="submit" id="btn-save-al">Save alerts</button>
+      <span class="saving" id="al-saving" aria-live="polite"></span>
+    </form>
+  </div>
+  <footer>
+    <span class="note">Confirmed save: the dashboard shows only what the server returns from each PUT.</span>
+  </footer>
+</dialog>
+</body>
+</html>
