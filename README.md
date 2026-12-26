@@ -11,6 +11,16 @@ Project site: https://capstop.pages.dev
 
 This README is the whole user guide: what it is, how to install and run it, examples, and every setting.
 
+## Pricing & Founding Pilot
+
+| Plan | Price | What is included |
+|---|---|---|
+| Core | Free (Apache 2.0) | Local proxy for OpenAI, Anthropic, and Gemini; hard HTTP 402 caps before spend; run, agent, and monthly budgets; alerts; local dashboard; Docker and Postgres deploy. |
+| Agency (Founding Pilot) | $49/month | Offline license key for commercial features, plus priority access to per-client budgets and rebill CSV export (planned, shaped with founding agencies). |
+| Done-for-You Kill-Switch Setup | $299 flat | 48-hour hands-on install in front of your n8n or LangGraph stack, real API keys kept inside the proxy, hard 402 caps and alerts configured, and a 6-month license key. |
+
+For the Founding Pilot or Done-for-You Setup, email [insighthaven1@gmail.com](mailto:insighthaven1@gmail.com).
+
 ## Status
 
 - Early stage. Tested on Linux only. macOS and Windows are untested, and `run.sh` is bash.
