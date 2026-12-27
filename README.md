@@ -16,8 +16,8 @@ This README is the whole user guide: what it is, how to install and run it, exam
 | Plan | Price | What is included |
 |---|---|---|
 | Core | Free (Apache 2.0) | Local proxy for OpenAI, Anthropic, and Gemini; hard HTTP 402 caps before spend; run, agent, and monthly budgets; alerts; local dashboard; Docker and Postgres deploy. |
-| Agency (Founding Pilot) | $49/month | Offline license key for commercial features, plus priority access to per-client budgets and rebill CSV export (planned, shaped with founding agencies). |
-| Done-for-You Kill-Switch Setup | $299 flat | 48-hour hands-on install in front of your n8n or LangGraph stack, real API keys kept inside the proxy, hard 402 caps and alerts configured, and a 6-month license key. |
+| Agency (Founding Pilot) | $49/month | Offline Ed25519 license key (`plan="agency"`) unlocking per-client monthly budgets, client tokens (`X-Client-Id` / `X-Client-Token` with optional `CAPSTOP_REQUIRE_CLIENT=1` strict mode), the `/ui` Clients tab, and formula-safe rebill CSV export, plus multi-instance Postgres, team budgets, and signed webhooks. |
+| Done-for-You Kill-Switch Setup | $299 flat | 48-hour hands-on install in front of your n8n or LangGraph stack, provider API keys stay on your own server (passed through by Capstop, never stored or logged), hard 402 caps and alerts configured, and a 6-month license key. |
 
 For the Founding Pilot or Done-for-You Setup, email [insighthaven1@gmail.com](mailto:insighthaven1@gmail.com).
 
@@ -344,6 +344,7 @@ There is no total timeout. A timeout after connecting charges the worst-case est
 | `CAPSTOP_LICENSE_FILE` | `license_file` | `capstop.license` next to the database | |
 | `CAPSTOP_SIGNED_WEBHOOK_URL` | `signed_webhook_url` | unset | Signed alert webhooks. Needs a license. |
 | `CAPSTOP_SIGNED_WEBHOOK_SECRET` | `signed_webhook_secret` | unset | At least 16 bytes |
+| `CAPSTOP_REQUIRE_CLIENT` | | unset | Set to `1` or `true` to require `X-Client-Id` or `X-Client-Token` on `/v1/*` requests (Agency tier) |
 | `CAPSTOP_BILLING` | `billing` | `off` | Vendor test-mode billing. Leave it off. It also needs `capstop/ee/` and the `CAPSTOP_STRIPE_*` settings in [docs/ops.md](docs/ops.md). |
 
 ### Scripts
@@ -368,9 +369,22 @@ There is no total timeout. A timeout after connecting charges the worst-case est
 
 ## Paid features
 
-The core is Apache-2.0. A few features are gated by a license key: more than one Capstop instance on a shared Postgres ledger, team budgets, and signed webhooks. Their code is in `capstop/ee/` under its own license, in `capstop/ee/LICENSE`. Everything else, including every budget check, works without a key.
+The core is Apache-2.0. A few features are gated by a license key: more than one Capstop instance on a shared Postgres ledger, team budgets, signed webhooks, and Agency tier per-client budgets + rebill CSV export (`plan="agency"`, features `client_budgets` and `rebill_export`). Their code is in `capstop/ee/` under its own license, in `capstop/ee/LICENSE`. Everything else, including every budget check, works without a key.
 
 The key check is implemented (`capstop license status` shows the result), and the built-in release key id is `release-1`. Licenses can now be issued offline by Abhiram (the vendor) with the release-1 key; Stripe live mode and selling are still not enabled. Without a key, a second instance on the same ledger stays not ready. Details are in [docs/license.md](docs/license.md).
+
+### Agency tier (per-client budgets & rebill CSV)
+
+With an offline Ed25519 Agency license (`plan="agency"`, features `client_budgets` and `rebill_export`), manage clients from the `/ui` Clients tab, `/api/clients*`, or the CLI:
+
+```bash
+capstop clients set acme --cap-usd 50 --name "Acme Corp" --require-token
+capstop clients token acme --rotate
+capstop clients list --period 2026-12
+capstop clients export acme --period 2026-12 --out acme-2026-12.csv
+```
+
+Send `X-Client-Id` or `X-Client-Token` on `/v1/*` requests; both headers are stripped before forwarding upstream. Set `CAPSTOP_REQUIRE_CLIENT=1` to reject `/v1/*` calls that omit a client header. Exports write formula-safe RFC 4180 CSVs.
 
 ## Limitations
 

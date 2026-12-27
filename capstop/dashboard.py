@@ -25,12 +25,14 @@ def err(status: int, type_: str, **extra) -> web.Response:
     return web.json_response({"error": {"type": type_, **extra}}, status=status)
 
 
-def ceiling_err(scope: str, which: str, ceiling, agent_id=None, team_id=None) -> web.Response:
+def ceiling_err(scope: str, which: str, ceiling, agent_id=None, team_id=None, client_id=None) -> web.Response:
     extra = {"scope": scope, "ceiling": which, "ceiling_usd": float(ceiling)}
     if agent_id is not None:
         extra["agent_id"] = agent_id
     if team_id is not None:
         extra["team_id"] = team_id
+    if client_id is not None:
+        extra["client_id"] = client_id
     return err(400, "cap_above_ceiling", **extra)
 
 
@@ -103,6 +105,11 @@ def team_path_invalid(path: str, raw_path: str = "") -> bool:
                 return True
     raw = raw_path.split("?", 1)[0].lower()
     return "/api/teams/" in raw and "%2f" in raw
+
+
+def client_path_invalid(raw_path: str = "") -> bool:
+    raw = raw_path.split("?", 1)[0].lower()
+    return "/api/clients/" in raw and "%2f" in raw
 
 
 def allowed_hosts(bind: str, port: int, allow_remote: bool) -> set[str]:
@@ -254,9 +261,13 @@ LICENSE_BODY_MAX = 16 * 1024
 
 
 def paid_feature(path: str) -> str | None:
-    """The license claim a dashboard path needs (Slice 3 paid gate), or None."""
+    """The license claim a dashboard path needs (Slice 3 / Agency paid gate), or None."""
     if path == "/api/teams" or path.startswith("/api/teams/"):
         return "team_budgets"
+    if path == "/api/clients" or path.startswith("/api/clients/"):
+        if path.endswith("/export.csv"):
+            return "rebill_export"
+        return "client_budgets"
     return None
 
 
@@ -296,6 +307,19 @@ def api_methods(path: str) -> set[str]:
         methods.add("GET")
     if path.startswith("/api/teams/") and "/" not in path[len("/api/teams/") :] and path != "/api/teams/":
         methods |= {"GET", "PUT"}
+    if path == "/api/clients":
+        methods.add("GET")
+    if path.startswith("/api/clients/") and path != "/api/clients/":
+        rest = path[len("/api/clients/") :]
+        if "/" not in rest:
+            methods |= {"GET", "PUT"}
+        else:
+            parts = rest.split("/")
+            if len(parts) == 2 and parts[0]:
+                if parts[1] == "token":
+                    methods |= {"POST", "DELETE"}
+                elif parts[1] == "export.csv":
+                    methods.add("GET")
     return methods
 
 
@@ -379,6 +403,8 @@ def register(app: web.Application, ledger, state: dict) -> None:
                 return attach(reject_token(req))
             if team_path_invalid(path, req.raw_path):
                 return attach(err(400, "invalid_request", param="team_id"))
+            if client_path_invalid(req.raw_path):
+                return attach(err(400, "invalid_client_id"))
             if not allowed:
                 return attach(err(404, "not_found"))
             feature = paid_feature(path)
@@ -439,6 +465,15 @@ def register(app: web.Application, ledger, state: dict) -> None:
             mod = edition.module("team_budgets", state.get("license"))
             if mod is None:
                 return err(403, "license_required", feature="team_budgets")
+            return await getattr(mod, name)(req, ledger, state)
+
+        return handler
+
+    def ee_handler(feature, name):
+        async def handler(req):
+            mod = edition.module(feature, state.get("license"))
+            if mod is None:
+                return err(403, "license_required", feature=feature)
             return await getattr(mod, name)(req, ledger, state)
 
         return handler
@@ -685,3 +720,9 @@ def register(app: web.Application, ledger, state: dict) -> None:
     app.router.add_get("/api/teams", team_handler("list_teams"))
     app.router.add_get("/api/teams/{id}", team_handler("get_team"))
     app.router.add_put("/api/teams/{id}", team_handler("put_team"))
+    app.router.add_get("/api/clients", ee_handler("client_budgets", "list_clients"))
+    app.router.add_get("/api/clients/{id}", ee_handler("client_budgets", "get_client"))
+    app.router.add_put("/api/clients/{id}", ee_handler("client_budgets", "put_client"))
+    app.router.add_post("/api/clients/{id}/token", ee_handler("client_budgets", "post_client_token"))
+    app.router.add_delete("/api/clients/{id}/token", ee_handler("client_budgets", "delete_client_token"))
+    app.router.add_get("/api/clients/{id}/export.csv", ee_handler("rebill_export", "export_client_csv"))

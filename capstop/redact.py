@@ -5,13 +5,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from aiohttp.abc import AbstractAccessLogger
 
 SECRET_QUERY = {"key", "api_key", "token", "secret"}
+CLIENT_TOK_RE = re.compile(r"capstop_cli_[A-Za-z0-9_-]+")
 QUERY_RE = re.compile(r"([?&](?:key|api_key|token|secret)=)([^&\s]*)", re.IGNORECASE)
 AUTH_RE = re.compile(
     r"""((?:b?['"])?Authorization['"]?\s*[:=,]\s*(?:b?['"])?Bearer\s+)[^\s'"]+""",
     re.IGNORECASE,
 )
 HDR_RE = re.compile(
-    r"""((?:b?['"])?(?:x-api-key|x-goog-api-key|anthropic-workspace-id)['"]?\s*[:=,]\s*(?:b?['"])?)[^\s'"]+""",
+    r"""((?:b?['"])?(?:x-api-key|x-goog-api-key|anthropic-workspace-id|x-client-token)['"]?\s*[:=,]\s*(?:b?['"])?)[^\s'"]+""",
     re.IGNORECASE,
 )
 
@@ -61,6 +62,7 @@ def redact_text(text: str) -> str:
     text = QUERY_RE.sub(r"\1REDACTED", text)
     text = AUTH_RE.sub(r"\1REDACTED", text)
     text = HDR_RE.sub(r"\1REDACTED", text)
+    text = CLIENT_TOK_RE.sub("capstop_cli_REDACTED", text)
     return text
 
 

@@ -7,8 +7,8 @@
 import { formatTime, formatUsd, parseCap } from "./format.js";
 
 export const STATUSES = ["none", "valid", "expiring", "expired", "invalid"];
-export const FEATURES = ["multi_instance", "team_budgets", "signed_webhooks"];
-export const PLANS = { free: "Free", pro: "Pro", team: "Team" };
+export const FEATURES = ["multi_instance", "team_budgets", "signed_webhooks", "client_budgets", "rebill_export"];
+export const PLANS = { free: "Free", pro: "Pro", team: "Team", agency: "Agency" };
 export const REASONS = {
   not_installed: "No license is installed.",
   expired: "The license has expired.",
@@ -186,4 +186,24 @@ export function buildTeamWrite(teamId, existing, form, status) {
     if (!prev || prev.length !== ids.length || prev.some((a, i) => a !== ids[i])) body.agent_ids = ids;
   }
   return { body, errors };
+}
+
+export const CLIENTS_LOCKED = "Agency clients and rebill CSV export require an Agency license (client_budgets / rebill_export). " + FREE_OK;
+
+export function clientError(err) {
+  const type = err && err.type;
+  switch (type) {
+    case "license_required": return CLIENTS_LOCKED;
+    case "invalid_client_id": return "client_id must be 1\u201364 characters from A-Z a-z 0-9 . _ -";
+    case "invalid_cap": return "Caps must be finite numbers \u2265 0. 0 = block all spend.";
+    case "cap_above_ceiling": {
+      const amt = typeof err.ceiling_usd === "number" ? " (" + formatUsd(err.ceiling_usd) + ")" : "";
+      return "This cap is above the operator ceiling" + amt + ".";
+    }
+    case "client_not_found": return "No client with this id.";
+    case "invalid_date_range": return "Invalid period or date range.";
+    case "forbidden": return "This request was rejected (403 forbidden). Nothing was changed.";
+    case "network": return "Couldn\u2019t reach the Capstop process.";
+    default: return "The request failed (" + (SAFE_ID.test(String(type || "")) ? type : "error") + "). Nothing was changed.";
+  }
 }

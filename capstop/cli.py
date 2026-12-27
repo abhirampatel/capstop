@@ -2,8 +2,11 @@ import argparse
 import json
 import logging
 import os
+import re
 import secrets
 import socket
+import sys
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
 from aiohttp import web
@@ -11,7 +14,7 @@ from aiohttp import web
 from . import edition, logs
 from .alerts import InvalidWebhook, validate_webhook_url
 from .config import build, check_instance_ttl, check_ttl, dump, env_name
-from .ledger import Ledger
+from .ledger import NANO, Ledger, iso, valid_period
 from .license import ClockFile, DualClock, LicenseState, SqliteClock, UnsafeFile, read_file
 from .license import kids as license_kids
 from .netcfg import ConfigError, parse_public_origin, parse_trusted_proxy
@@ -116,6 +119,77 @@ def license_cmd(args, cfg) -> None:
         print(f"{k}: {'-' if v in (None, '') else v}")
 
 
+def clients_cmd(args, cfg: dict) -> None:
+    feature = "rebill_export" if args.action == "export" else "client_budgets"
+    led = open_ledger(cfg, "cli")
+    clock_store = None
+    if cfg["ledger"] == "postgres":
+        from .pg_ledger import ClockStore
+
+        clock_store = ClockStore(led)
+    lic = license_state(cfg, lambda *a, **k: None, clock_store=clock_store)
+    lic.refresh()
+    mod = edition.module(feature, lic)
+    if mod is None:
+        print(f"license_required: {feature}", file=sys.stderr)
+        raise SystemExit(1)
+
+    if args.action == "list":
+        period = args.period or led.period_at()
+        if not valid_period(period):
+            raise SystemExit("invalid period (expected YYYY-MM)")
+        rows, _ = led.list_clients(period=period, limit=1000)
+        print(json.dumps({"clients": rows, "period": period}, indent=2))
+        return
+
+    if args.action == "set":
+        if not re.fullmatch(r"^[A-Za-z0-9._-]{1,64}$", args.client_id):
+            raise SystemExit("invalid_client_id")
+        try:
+            cap = Decimal(str(args.cap_usd))
+        except InvalidOperation:
+            raise SystemExit("invalid_cap") from None
+        if not cap.is_finite() or cap < 0:
+            raise SystemExit("invalid_cap")
+        ceiling = Decimal(str(cfg["max_global_cap_usd"]))
+        if cap > ceiling:
+            raise SystemExit(f"cap_above_ceiling (max_global_cap_usd={ceiling})")
+        if args.name is not None and len(args.name) > 120:
+            raise SystemExit("invalid name (max 120 chars)")
+        req_tok = True if args.require_token else (False if args.no_require_token else None)
+        res = led.put_client(args.client_id, int(cap * NANO), name=args.name, require_token=req_tok)
+        print(json.dumps(res, indent=2))
+        return
+
+    if args.action == "token":
+        if args.revoke:
+            if not led.revoke_client_token(args.client_id):
+                raise SystemExit(f"client_not_found: {args.client_id}")
+            print(json.dumps({"client_id": args.client_id, "revoked": True}, indent=2))
+            return
+        raw, digest = mod.mint_token()
+        ts = led.set_client_token(args.client_id, digest)
+        if ts is None:
+            raise SystemExit(f"client_not_found: {args.client_id}")
+        print(json.dumps({"client_id": args.client_id, "token": raw, "created_at": iso(ts)}, indent=2))
+        return
+
+    if args.action == "export":
+        try:
+            p_start, p_end = mod.resolve_range(args.period, args.date_from, args.date_to, led.period_at())
+        except ValueError:
+            raise SystemExit("invalid_date_range") from None
+        payload = mod.export_csv_bytes(led, args.client_id, p_start, p_end)
+        if payload is None:
+            raise SystemExit(f"client_not_found: {args.client_id}")
+        if args.out:
+            with open(args.out, "wb") as f:
+                f.write(payload)
+        else:
+            sys.stdout.buffer.write(payload)
+            sys.stdout.buffer.flush()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="capstop")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -152,6 +226,34 @@ def main(argv=None):
     cp = sub.add_parser("config", help="print the effective configuration (secrets redacted)")
     cp.add_argument("--config")
     cp.add_argument("--db")
+    clp = sub.add_parser("clients", help="manage Agency clients and export rebill CSVs")
+    clsub = clp.add_subparsers(dest="action", required=True)
+    cl_list = clsub.add_parser("list")
+    cl_list.add_argument("--period")
+    cl_list.add_argument("--config")
+    cl_list.add_argument("--db")
+    cl_set = clsub.add_parser("set")
+    cl_set.add_argument("client_id")
+    cl_set.add_argument("--cap-usd", required=True)
+    cl_set.add_argument("--name")
+    cl_set.add_argument("--require-token", action="store_true")
+    cl_set.add_argument("--no-require-token", action="store_true")
+    cl_set.add_argument("--config")
+    cl_set.add_argument("--db")
+    cl_tok = clsub.add_parser("token")
+    cl_tok.add_argument("client_id")
+    cl_tok.add_argument("--rotate", action="store_true")
+    cl_tok.add_argument("--revoke", action="store_true")
+    cl_tok.add_argument("--config")
+    cl_tok.add_argument("--db")
+    cl_exp = clsub.add_parser("export")
+    cl_exp.add_argument("client_id")
+    cl_exp.add_argument("--period")
+    cl_exp.add_argument("--from", dest="date_from")
+    cl_exp.add_argument("--to", dest="date_to")
+    cl_exp.add_argument("--out")
+    cl_exp.add_argument("--config")
+    cl_exp.add_argument("--db")
     sub.choices["fake"].add_argument("--prompt-tokens", type=int, default=1000)
     sub.choices["fake"].add_argument("--completion-tokens", type=int, default=500)
     sub.choices["fake"].add_argument("--stream-tokens", type=int)
@@ -161,6 +263,8 @@ def main(argv=None):
 
     if args.cmd == "license":
         return license_cmd(args, cfg)
+    if args.cmd == "clients":
+        return clients_cmd(args, cfg)
     if args.cmd == "db":
         return db_cmd(cfg)
     if args.cmd == "config":

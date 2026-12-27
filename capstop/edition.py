@@ -14,6 +14,8 @@ PAID_MODULES = {
     "team_budgets": "capstop.ee.teams",
     "multi_instance": "capstop.ee.multi_instance",
     "signed_webhooks": "capstop.ee.signed_webhooks",
+    "client_budgets": "capstop.ee.clients",
+    "rebill_export": "capstop.ee.rebill_export",
 }
 
 

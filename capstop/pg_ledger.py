@@ -5,6 +5,8 @@ global -> month -> team -> agent -> run (deadlock-free). Settle is exactly once:
 `UPDATE reservations ... WHERE state='reserved' RETURNING`. Amounts are integer nano-USD.
 """
 
+import hashlib
+import hmac
 import json
 import logging
 import threading
@@ -17,8 +19,8 @@ from .ledger import NANO, TIE, Decision, cap_nano, iso, load_tz, to_public, usd 
 from .ledger import Ledger as _SqliteLedger
 
 log = logging.getLogger("capstop")
-SCHEMA_VERSION = 1
-ORDER = ["global", "month", "team", "agent", "run"]
+SCHEMA_VERSION = 2
+ORDER = ["global", "month", "team", "client", "agent", "run"]
 KEYS = {"run": "run_id", "agent": "agent_id", "team": "team_id", "month": "period"}
 
 MIGRATIONS = {
@@ -54,6 +56,27 @@ MIGRATIONS = {
             " fired_at DOUBLE PRECISION NOT NULL, UNIQUE (scope, scope_id, period, threshold))"
         ),
         "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)",
+    ],
+    2: [
+        (
+            "CREATE TABLE clients (client_id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',"
+            " cap_nano BIGINT NOT NULL, require_token BOOLEAN NOT NULL DEFAULT false,"
+            " token_hash TEXT NULL, token_created_at TIMESTAMPTZ NULL,"
+            " updated TIMESTAMPTZ NOT NULL DEFAULT now())"
+        ),
+        (
+            "CREATE TABLE client_months (client_id TEXT NOT NULL, period TEXT NOT NULL,"
+            " spent_nano BIGINT NOT NULL DEFAULT 0, reserved_nano BIGINT NOT NULL DEFAULT 0,"
+            " calls BIGINT NOT NULL DEFAULT 0, over_cap BOOLEAN NOT NULL DEFAULT false,"
+            " updated TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (client_id, period))"
+        ),
+        (
+            "CREATE TABLE client_usage (client_id TEXT NOT NULL, usage_date DATE NOT NULL,"
+            " provider TEXT NOT NULL, model TEXT NOT NULL,"
+            " calls BIGINT NOT NULL DEFAULT 0, input_tokens BIGINT NOT NULL DEFAULT 0,"
+            " output_tokens BIGINT NOT NULL DEFAULT 0, cost_nano BIGINT NOT NULL DEFAULT 0,"
+            " PRIMARY KEY (client_id, usage_date, provider, model))"
+        ),
     ],
 }
 
@@ -222,19 +245,27 @@ class PgLedger(_SqliteLedger):
         )
 
     def reserve(
-        self, run_id, cap_nano_v, amount, global_nano, agent_id=None, agent_cap_nano=None
+        self, run_id, cap_nano_v, amount, global_nano, agent_id=None, agent_cap_nano=None, client_id=None
     ) -> Decision:
         period = self.period_at()
         with self.lock:
             out = self._reserve(
-                self._conn(), period, run_id, cap_nano_v, amount, global_nano, agent_id, agent_cap_nano
+                self._conn(),
+                period,
+                run_id,
+                cap_nano_v,
+                amount,
+                global_nano,
+                agent_id,
+                agent_cap_nano,
+                client_id,
             )
         if out.reservation_id:
             self.inflight.add(out.reservation_id)
         return out
 
     def _reserve(
-        self, c, period, run_id, cap_nano_v, amount, global_nano, agent_id, agent_cap_nano
+        self, c, period, run_id, cap_nano_v, amount, global_nano, agent_id, agent_cap_nano, client_id=None
     ) -> Decision:
         refused = None
         with c.transaction() as tx:
@@ -276,6 +307,36 @@ class PgLedger(_SqliteLedger):
                 )
                 keys.append(("month", period, "-"))
             rows = self._lock(c, keys)
+            client_row = None
+            client_head = None
+            if client_id:
+                crow = c.execute(
+                    "SELECT client_id, name, cap_nano FROM clients WHERE client_id = %s FOR SHARE",
+                    (client_id,),
+                ).fetchone()
+                if crow is None:
+                    raise KeyError("unknown_client")
+                c.execute(
+                    "INSERT INTO client_months (client_id, period, updated) VALUES (%s, %s, now())"
+                    " ON CONFLICT DO NOTHING",
+                    (client_id, period),
+                )
+                cm = c.execute(
+                    "SELECT spent_nano, reserved_nano, calls, over_cap FROM client_months"
+                    " WHERE client_id = %s AND period = %s FOR UPDATE",
+                    (client_id, period),
+                ).fetchone()
+                client_row = {
+                    "client_id": client_id,
+                    "name": crow["name"],
+                    "cap_nano": crow["cap_nano"],
+                    "spent_nano": cm["spent_nano"],
+                    "reserved_nano": cm["reserved_nano"],
+                    "calls": cm["calls"],
+                    "over_cap": cm["over_cap"],
+                    "period": period,
+                }
+                client_head = crow["cap_nano"] - cm["spent_nano"] - cm["reserved_nano"]
             g = rows["global"]
             global_head = global_nano - g["spent_nano"] - g["reserved_nano"]
             if amount > global_head:
@@ -290,6 +351,8 @@ class PgLedger(_SqliteLedger):
             scopes = [("run", head(run), bool(run["over_cap"]))]
             if apply_agent:
                 scopes.append(("agent", head(agent), bool(agent["over_cap"])))
+            if client_row:
+                scopes.append(("client", client_head, bool(client_row["over_cap"])))
             if team:
                 scopes.append(("team", head(team), bool(team["over_cap"])))
             if apply_month:
@@ -309,6 +372,7 @@ class PgLedger(_SqliteLedger):
                 apply_agent=apply_agent and not blocked,
                 apply_month=apply_month and not blocked,
             )
+            d.client = client_row
             d.team = team
             if blocked:
                 return d
@@ -325,6 +389,12 @@ class PgLedger(_SqliteLedger):
                     " AND period = '-'",
                     (amount, kind, sid),
                 )
+            if client_row:
+                c.execute(
+                    "UPDATE client_months SET reserved_nano = reserved_nano + %s"
+                    " WHERE client_id = %s AND period = %s",
+                    (amount, client_id, period),
+                )
             rid = str(uuid.uuid4())
             sc = {
                 "run_id": run_id,
@@ -333,6 +403,7 @@ class PgLedger(_SqliteLedger):
                 "apply_agent": apply_agent,
                 "apply_month": apply_month,
                 "team_id": team_id,
+                "client_id": client_id,
             }
             c.execute(
                 "INSERT INTO reservations (reservation_id, instance_id, state, amount_nano, scopes, expires_at)"
@@ -345,19 +416,21 @@ class PgLedger(_SqliteLedger):
         return refused
 
     def settle(self, run_id, reserved, actual, over_cap=False, agent_id=None, period=None, apply_agent=False,
-               apply_month=False, team_id=None, reservation_id=None, kind="actual") -> bool:  # fmt: skip
+               apply_month=False, team_id=None, client_id=None, provider=None, model=None, input_tokens=0,
+               output_tokens=0, reservation_id=None, kind="actual") -> bool:  # fmt: skip
         last = None
         for attempt in range(3):  # exactly-once makes a retry after a lost connection safe (S2)
             try:
                 return self._settle(run_id, reserved, actual, over_cap, agent_id, period, apply_agent,
-                                    apply_month, team_id, reservation_id, kind)  # fmt: skip
+                                    apply_month, team_id, client_id, provider, model, input_tokens,
+                                    output_tokens, reservation_id, kind)  # fmt: skip
             except psycopg.OperationalError as e:
                 last = e
                 time.sleep(0.2 * (attempt + 1))
         raise last
 
-    def _settle(self, run_id, reserved, actual, over, agent_id, period, apply_agent, apply_month, team_id, rid,
-                kind) -> bool:  # fmt: skip
+    def _settle(self, run_id, reserved, actual, over, agent_id, period, apply_agent, apply_month, team_id,
+                client_id, provider, model, input_tokens, output_tokens, rid, kind) -> bool:  # fmt: skip
         inc = 1 if actual else 0
         over = bool(over)
         with self.lock:
@@ -424,6 +497,43 @@ class PgLedger(_SqliteLedger):
                             " SET spent_nano = team_months.spent_nano + excluded.spent_nano",
                             (team_id, period, actual),
                         )
+                if client_id and period:
+                    crow = c.execute(
+                        "SELECT cap_nano FROM clients WHERE client_id = %s FOR SHARE", (client_id,)
+                    ).fetchone()
+                    cap_c = crow["cap_nano"] if crow else 0
+                    c.execute(
+                        "INSERT INTO client_months (client_id, period, updated) VALUES (%s, %s, now())"
+                        " ON CONFLICT DO NOTHING",
+                        (client_id, period),
+                    )
+                    c.execute(
+                        "UPDATE client_months SET reserved_nano = reserved_nano - %s, spent_nano = spent_nano + %s,"
+                        " calls = calls + %s, over_cap = over_cap OR %s OR (spent_nano + %s > %s),"
+                        " updated = now() WHERE client_id = %s AND period = %s",
+                        (reserved, actual, inc, over, actual, cap_c, client_id, period),
+                    )
+                    if provider and model and (inc or input_tokens or output_tokens):
+                        udate = self.date_at()
+                        c.execute(
+                            "INSERT INTO client_usage"
+                            " (client_id, usage_date, provider, model, calls, input_tokens, output_tokens, cost_nano)"
+                            " VALUES (%s, %s, %s, %s, 1, %s, %s, %s)"
+                            " ON CONFLICT (client_id, usage_date, provider, model) DO UPDATE SET"
+                            " calls = client_usage.calls + 1,"
+                            " input_tokens = client_usage.input_tokens + excluded.input_tokens,"
+                            " output_tokens = client_usage.output_tokens + excluded.output_tokens,"
+                            " cost_nano = client_usage.cost_nano + excluded.cost_nano",
+                            (
+                                client_id,
+                                udate,
+                                provider,
+                                model,
+                                int(input_tokens),
+                                int(output_tokens),
+                                actual,
+                            ),
+                        )
                 if agent_id:
                     upd("agent", agent_id, apply_agent)
                 upd("run", run_id, True)
@@ -466,7 +576,7 @@ class PgLedger(_SqliteLedger):
             skipped = self.counters["settle_skipped_already_settled"]
             self.settle(sc["run_id"], r["amount_nano"], r["amount_nano"], agent_id=sc["agent_id"],
                         period=sc["period"], apply_agent=sc["apply_agent"], apply_month=sc["apply_month"],
-                        team_id=sc["team_id"], reservation_id=r["id"], kind="expired")  # fmt: skip
+                        team_id=sc["team_id"], client_id=sc.get("client_id"), reservation_id=r["id"], kind="expired")  # fmt: skip
             if self.counters["settle_skipped_already_settled"] == skipped:  # another instance did not win
                 n += 1
                 self.counters["reservation_expired"] += 1
@@ -641,7 +751,7 @@ class PgLedger(_SqliteLedger):
             "desktop": rows.get("alerts.desktop", "0") in ("1", "true", "True"),
         }
 
-    def alert_states(self, run_id, agent_id, period, global_cap_nano):
+    def alert_states(self, run_id, agent_id, period, global_cap_nano, client_id=None):
         out = []
         r = self._scope("run", run_id)
         if r:
@@ -650,6 +760,14 @@ class PgLedger(_SqliteLedger):
             a = self._scope("agent", agent_id)
             if a and a["cap_nano"] is not None:
                 out.append(("agent", agent_id, agent_id, a["spent_nano"], a["cap_nano"]))
+        if client_id and period:
+            crow = self._q1("SELECT cap_nano FROM clients WHERE client_id = %s", (client_id,))
+            if crow:
+                cm = self._q1(
+                    "SELECT spent_nano FROM client_months WHERE client_id = %s AND period = %s",
+                    (client_id, period),
+                )
+                out.append(("client", client_id, period, cm["spent_nano"] if cm else 0, crow["cap_nano"]))
         if self.month_cap_nano is not None and period:
             m = self._scope("month", period)
             out.append(("month", period, period, m["spent_nano"] if m else 0, self.month_cap_nano))
@@ -779,3 +897,155 @@ class PgLedger(_SqliteLedger):
                             "INSERT INTO team_members (agent_id, team_id) VALUES (%s, %s)", (a, team_id)
                         )
             return self._team_public(self._scope("team", team_id))
+
+    # ---- clients
+    def _client_public(self, r, period: str) -> dict:
+        m = self._q1(
+            "SELECT spent_nano, reserved_nano, calls, over_cap FROM client_months"
+            " WHERE client_id = %s AND period = %s",
+            (r["client_id"], period),
+        )
+        return {
+            "client_id": r["client_id"],
+            "name": r["name"],
+            "cap_usd": usd(r["cap_nano"]),
+            "spent_usd": usd(m["spent_nano"] if m else 0),
+            "reserved_usd": usd(m["reserved_nano"] if m else 0),
+            "calls": m["calls"] if m else 0,
+            "over_cap": bool(m["over_cap"]) if m else False,
+            "require_token": bool(r["require_token"]),
+            "has_token": bool(r["token_hash"]),
+            "period": period,
+        }
+
+    def get_client(self, client_id: str, period: str | None = None):
+        per = period or self.period_at()
+        r = self._q1(
+            "SELECT client_id, name, cap_nano, require_token, token_hash,"
+            " extract(epoch FROM updated)::float8 AS updated FROM clients WHERE client_id = %s",
+            (client_id,),
+        )
+        return self._client_public(r, per) if r else None
+
+    def has_token_required_client(self) -> bool:
+        return self._q1("SELECT 1 FROM clients WHERE require_token = true LIMIT 1") is not None
+
+    def get_client_auth(self, client_id: str):
+        r = self._q1(
+            "SELECT client_id, require_token, token_hash FROM clients WHERE client_id = %s",
+            (client_id,),
+        )
+        if not r:
+            return None
+        return {
+            "client_id": r["client_id"],
+            "require_token": bool(r["require_token"]),
+            "has_token": bool(r["token_hash"]),
+        }
+
+    def list_clients(self, period: str | None = None, limit=100, cursor=None):
+        per = period or self.period_at()
+        where, params = [], []
+        if cursor:
+            ts, ident = self._parse_cursor(cursor)
+            where.append(
+                "(extract(epoch FROM updated)::float8 < %s"
+                " OR (extract(epoch FROM updated)::float8 = %s AND client_id < %s))"
+            )
+            params.extend([ts, ts, ident])
+        w = ("WHERE " + " AND ".join(where)) if where else ""
+        rows = self._qa(
+            f"SELECT client_id, name, cap_nano, require_token, token_hash,"
+            f" extract(epoch FROM updated)::float8 AS updated FROM clients {w}"
+            " ORDER BY updated DESC, client_id DESC LIMIT %s",
+            (*params, limit + 1),
+        )
+        nxt = None
+        if len(rows) > limit:
+            rows = rows[:limit]
+            nxt = self._cursor(rows[-1]["updated"], rows[-1]["client_id"])
+        return [self._client_public(r, per) for r in rows], nxt
+
+    def put_client(
+        self, client_id: str, cap_nano_val=None, name=None, require_token=None, period: str | None = None
+    ) -> dict:
+        per = period or self.period_at()
+        with self.lock:
+            c = self._conn()
+            with c.transaction():
+                cur = c.execute(
+                    "SELECT client_id, name, cap_nano, require_token FROM clients WHERE client_id = %s FOR UPDATE",
+                    (client_id,),
+                ).fetchone()
+                if cur is None:
+                    c.execute(
+                        "INSERT INTO clients (client_id, name, cap_nano, require_token, updated)"
+                        " VALUES (%s, %s, %s, %s, now())",
+                        (client_id, name or "", cap_nano_val, bool(require_token)),
+                    )
+                else:
+                    new_cap = cur["cap_nano"] if cap_nano_val is None else cap_nano_val
+                    new_name = cur["name"] if name is None else name
+                    new_req = cur["require_token"] if require_token is None else bool(require_token)
+                    c.execute(
+                        "UPDATE clients SET name = %s, cap_nano = %s, require_token = %s, updated = now()"
+                        " WHERE client_id = %s",
+                        (new_name, new_cap, new_req, client_id),
+                    )
+                    c.execute(
+                        "UPDATE client_months SET over_cap = (spent_nano > %s)"
+                        " WHERE client_id = %s AND period = %s",
+                        (new_cap, client_id, per),
+                    )
+        return self.get_client(client_id, per)
+
+    def set_client_token(self, client_id: str, token_hash: str) -> float | None:
+        r = self._q1(
+            "UPDATE clients SET token_hash = %s, token_created_at = now(), updated = now()"
+            " WHERE client_id = %s RETURNING extract(epoch FROM token_created_at)::float8 AS ts",
+            (token_hash, client_id),
+        )
+        return r["ts"] if r else None
+
+    def revoke_client_token(self, client_id: str) -> bool:
+        r = self._q1(
+            "UPDATE clients SET token_hash = NULL, token_created_at = NULL, updated = now()"
+            " WHERE client_id = %s RETURNING 1",
+            (client_id,),
+        )
+        return r is not None
+
+    def resolve_client_token(self, raw_token: str) -> dict | None:
+        if not raw_token:
+            return None
+        digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        rows = self._qa("SELECT client_id, token_hash FROM clients WHERE token_hash IS NOT NULL")
+        matched = None
+        for r in rows:
+            if r["token_hash"] and hmac.compare_digest(r["token_hash"], digest):
+                matched = r["client_id"]
+        if matched is None:
+            return None
+        return self.get_client_auth(matched)
+
+    def client_usage_summary(self, client_id: str, date_from: str, date_to: str) -> list[dict]:
+        rows = self._qa(
+            "SELECT provider, model, SUM(calls)::bigint AS calls, SUM(input_tokens)::bigint AS input_tokens,"
+            " SUM(output_tokens)::bigint AS output_tokens, SUM(cost_nano)::bigint AS cost_nano"
+            " FROM client_usage"
+            " WHERE client_id = %s AND usage_date >= %s::date AND usage_date <= %s::date"
+            " GROUP BY provider, model HAVING SUM(calls) > 0"
+            " ORDER BY provider ASC, model ASC",
+            (client_id, date_from, date_to),
+        )
+        return [
+            {
+                "provider": r["provider"],
+                "model": r["model"],
+                "calls": int(r["calls"]),
+                "input_tokens": int(r["input_tokens"]),
+                "output_tokens": int(r["output_tokens"]),
+                "cost_nano": int(r["cost_nano"]),
+            }
+            for r in rows
+        ]

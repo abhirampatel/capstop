@@ -239,7 +239,7 @@ License: {"status":"none"|"valid"|"expiring"|"expired"|"invalid",
           "reason": null|"not_installed"|"expired"|"bad_signature"|"unknown_kid"|
                     "wrong_aud"|"bad_version"|"future_issued_at"|"clock"|
                     "malformed"|"verifier_error",
-          "plan":"free"|"pro"|"team", "features":[string,…], "kid":string|null,
+          "plan":"free"|"pro"|"team"|"agency", "features":[string,…], "kid":string|null,
           "expires_at":string|null, "days_left":int|null,
           "max_instances":int, "instances_in_use":int,
           "source":"env"|"file"|null}
@@ -279,3 +279,21 @@ LicenseWrite: {"license": "capstop1.…"}
 - Failed `POST /api/license` attempts (valid token, invalid or malformed body) are limited to 10/min per peer, then 429 `{"error":{"type":"rate_limited"}}` with the stored license unchanged. This counter is separate from the C5 token-failure limit and never affects `/v1/*`.
 
 **Not in `/ui` or the dashboard API:** billing and checkout. `/billing/checkout`, `/billing/webhook` and `/billing/license` are vendor-only, off by default, and not under `/api/*`. `/ui` never calls or links them, and shows no price, Stripe or upgrade link. Dashboard routes for `signed_webhooks` or `multi_instance` are also absent; they appear only as rows in the `License` panel.
+
+## Agency tier: Clients & Rebill CSV (`client_budgets`, `rebill_export`)
+
+All `/api/clients*` routes sit under the same dashboard pipeline (Host 421, token 403, Origin/Referer CSRF 403 on writes, `Content-Type: application/json` 415 on writes, standard security headers). Unlicensed calls return `403 {"error":{"type":"license_required","feature":"client_budgets"|"rebill_export"}}`.
+
+| Method | Path | Feature | Behavior |
+|---|---|---|---|
+| GET | `/api/clients?period=YYYY-MM&limit=&cursor=` | `client_budgets` | `{"clients":[Client,…],"period":"YYYY-MM","next_cursor":string\|null}` |
+| GET | `/api/clients/{id}?period=YYYY-MM` | `client_budgets` | `Client` or `404 client_not_found` |
+| PUT | `/api/clients/{id}` | `client_budgets` | Create/update `{"name"?:string,"cap_usd"?:number,"require_token"?:bool}` (cap ≤ `max_global_cap_usd`) |
+| POST | `/api/clients/{id}/token` | `client_budgets` | Generate/rotate proxy token `{"client_id","token":"capstop_cli_…","created_at"}` (`Cache-Control: no-store`) |
+| DELETE | `/api/clients/{id}/token` | `client_budgets` | Revoke proxy token (`204 No Content`) |
+| GET | `/api/clients/{id}/export.csv?period=YYYY-MM` or `?from=YYYY-MM-DD&to=YYYY-MM-DD` | `rebill_export` | Formula-safe RFC 4180 UTF-8 CSV (`\r\n`, `Cache-Control: no-store`) |
+
+Proxy routing headers on `/v1/*` (always stripped before forwarding upstream, never logged):
+- `X-Client-Id`: `^[A-Za-z0-9._-]{1,64}$` (`400 invalid_client_id`, `400 unknown_client`, or `401 client_token_required` when `require_token: true`).
+- `X-Client-Token`: `capstop_cli_…` (`401 invalid_client_token`, or `403 client_token_mismatch` when sent with a different `X-Client-Id`).
+- Budget exceeded returns `402 {"error":{"type":"client_budget_exceeded","scope":"client","client_id","spent_usd","cap_usd"}}`.

@@ -18,13 +18,15 @@ The dashboard routes are copied exactly into `dashboard-api.md` v3. Nothing here
 | `multi_instance` | more than 1 live instance on one Postgres ledger, up to `max_instances` |
 | `team_budgets` | the `team` scope (`/api/teams`, 402 `team_budget_exceeded` scope `team`) |
 | `signed_webhooks` | HMAC-signed event webhooks with retry (the unsigned alert webhook stays free) |
+| `client_budgets` | per-client monthly caps (`/api/clients*`, `X-Client-Id` / `X-Client-Token`, 402 `client_budget_exceeded`) |
+| `rebill_export` | formula-safe month-end rebill CSV export (`GET /api/clients/{id}/export.csv`, `capstop clients export`) |
 
-Plans: `pro`, `team`. Other feature names and unknown payload keys unlock nothing (the key stays valid).
+Plans: `pro`, `team`, `agency`. Other feature names and unknown payload keys unlock nothing (the key stays valid).
 
 ## Key format (S5)
 `capstop1.<b64url(payload bytes)>.<b64url(64-byte Ed25519 signature over exactly those bytes)>`, unpadded.
 No JOSE header, no `alg`. Payload (JSON object):
-`{"v":1,"kid","aud":"capstop","lic_id","plan":"pro"|"team","features":[…],"max_instances":1..1024,"issued_at","expires_at","sub"}`.
+`{"v":1,"kid","aud":"capstop","lic_id","plan":"pro"|"team"|"agency","features":[…],"max_instances":1..1024,"issued_at","expires_at","sub"}`.
 `sub` is an opaque customer id, never an email. Times are RFC 3339 UTC.
 
 Verification, in order, any failure → `invalid` with a reason:

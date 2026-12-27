@@ -2,9 +2,11 @@ import asyncio
 import contextvars
 import json
 import logging
+import os
 import re
 import time
 import uuid
+from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
@@ -90,6 +92,7 @@ FORWARD_ANTHROPIC = {
 FORWARD_GEMINI = {"x-goog-api-key", "content-type", "accept", "user-agent"}
 PART_TOKENS = 4000
 MODEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def valid_model(name: str) -> bool:
@@ -185,6 +188,16 @@ def scope_error(decision, global_nano: int, month_cap_nano) -> web.Response:
             agent_id=a["agent_id"],
             spent_usd=usd(a["spent_nano"]),
             cap_usd=usd(a["cap_nano"]),
+        )
+    if s == "client":
+        c = decision.client
+        return err(
+            402,
+            "client_budget_exceeded",
+            scope="client",
+            client_id=c["client_id"],
+            spent_usd=usd(c["spent_nano"]),
+            cap_usd=usd(c["cap_nano"]),
         )
     if s == "team":
         t = decision.team
@@ -330,6 +343,7 @@ def make_app(
     metrics: bool = False,
     signed_webhook: tuple | None = None,
     billing=None,
+    require_client: bool | None = None,
 ) -> web.Application:
     stream_timeout = aiohttp.ClientTimeout(total=None, connect=connect_timeout, sock_read=sock_read[0])
     slow_timeout = aiohttp.ClientTimeout(total=None, connect=connect_timeout, sock_read=sock_read[1])
@@ -361,6 +375,11 @@ def make_app(
         allowed_hosts(bind_host, bind_port, allow_remote) | {h.lower() for h in hosts} | set(public_hosts)
     )
     runs_hidden = bool(public_origin and public_origin.startswith("https:"))
+    strict_client = (
+        require_client
+        if require_client is not None
+        else os.environ.get("CAPSTOP_REQUIRE_CLIENT") in ("1", "true", "True")
+    )
 
     def global_nano() -> int:
         return int(dash["global_cap_usd"] * NANO)
@@ -484,15 +503,60 @@ def make_app(
             if acap > dash["max_cap_usd"]:
                 return None, ceiling_err("agent", "max_cap_usd", max_cap)
             agent_cap_nano = int(acap * NANO)
-        return (run_id, int(cap * NANO), agent_id, agent_cap_nano), None
+        raw_cid = req.headers.get("X-Client-Id")
+        raw_tok = req.headers.get("X-Client-Token")
+        client_id = None
+        if raw_cid is not None and not CLIENT_ID_RE.fullmatch(raw_cid):
+            return None, err(400, "invalid_client_id")
+        try:
+            if raw_tok is not None:
+                resolved = ledger.resolve_client_token(raw_tok)
+                if resolved is None:
+                    return None, err(401, "invalid_client_token")
+                if raw_cid is not None and raw_cid != resolved["client_id"]:
+                    return None, err(403, "client_token_mismatch")
+                client_id = resolved["client_id"]
+            elif raw_cid is not None:
+                auth = ledger.get_client_auth(raw_cid)
+                if auth is None:
+                    return None, err(400, "unknown_client")
+                if auth["require_token"]:
+                    return None, err(401, "client_token_required")
+                client_id = auth["client_id"]
+            elif strict_client or ledger.has_token_required_client():
+                return None, err(
+                    401,
+                    "client_required",
+                    message="X-Client-Id or X-Client-Token is required",
+                )
+        except ledger.errors:
+            return None, err(503, "ledger_unavailable")
+        return (run_id, int(cap * NANO), agent_id, agent_cap_nano, client_id), None
+
+    client_locks: dict[str, asyncio.Lock] = {}
+
+    @asynccontextmanager
+    async def client_gate(client_id: str | None):
+        if client_id is None:
+            yield
+            return
+        lock = client_locks.setdefault(client_id, asyncio.Lock())
+        async with lock:
+            yield
 
     def reserve_or_402(scope, worst):
-        run_id, cap_nano, agent_id, agent_cap_nano = scope
+        run_id, cap_nano, agent_id, agent_cap_nano, client_id = scope
         if getattr(ledger, "over_limit", False):  # S3: over the licensed instance count, never forward
             return None, err(503, "license_instance_limit")
         try:
             decision = ledger.reserve(
-                run_id, cap_nano, worst, global_nano(), agent_id=agent_id, agent_cap_nano=agent_cap_nano
+                run_id,
+                cap_nano,
+                worst,
+                global_nano(),
+                agent_id=agent_id,
+                agent_cap_nano=agent_cap_nano,
+                client_id=client_id,
             )
         except ledger.errors:
             # fail closed: nothing is forwarded when the reservation cannot be recorded (T3-08)
@@ -506,7 +570,11 @@ def make_app(
             log.info("refused run=%s scope=%s worst_usd=%s", run_id, decision.scope, usd(worst))
             cfg = ledger.alert_config()
             for sc, sid, per, spent, capn in ledger.alert_states(
-                run_id, agent_id, decision.period, getattr(ledger, "last_global_nano", None) or global_nano()
+                run_id,
+                agent_id,
+                decision.period,
+                getattr(ledger, "last_global_nano", None) or global_nano(),
+                client_id=client_id,
             ):
                 pending.extend(record_fires(ledger, sc, sid, per, spent, capn, desktop=cfg["desktop"]))
             gcap = getattr(ledger, "last_global_nano", None) or global_nano()
@@ -523,11 +591,12 @@ def make_app(
         apply_month,
         provider,
         team=None,
+        client_id=None,
         reservation_id=None,
     ):
         state = {"done": False, "usage": None}
 
-        def settle(actual: int, over: bool = False):
+        def settle(actual: int, over: bool = False, input_tokens: int = 0, output_tokens: int = 0):
             if not state["done"]:
                 state["done"] = True
                 over = ledger.settle(
@@ -540,6 +609,11 @@ def make_app(
                     apply_agent=apply_agent,
                     apply_month=apply_month,
                     team_id=team["team_id"] if team else None,
+                    client_id=client_id,
+                    provider=provider,
+                    model=model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
                     reservation_id=reservation_id,
                 )
                 ledger.set_provider(run_id, provider)
@@ -567,7 +641,9 @@ def make_app(
                     extra={"fields": fields},
                 )
                 cfg = ledger.alert_config()
-                for sc, sid, per, spent, capn in ledger.alert_states(run_id, agent_id, period, global_nano()):
+                for sc, sid, per, spent, capn in ledger.alert_states(
+                    run_id, agent_id, period, global_nano(), client_id=client_id
+                ):
                     pending.extend(record_fires(ledger, sc, sid, per, spent, capn, desktop=cfg["desktop"]))
 
         return settle, state
@@ -583,7 +659,7 @@ def make_app(
         scope, e = parse_scope(req)
         if e:
             return e
-        run_id, _cap_nano, agent_id, _ac = scope
+        run_id, _cap_nano, agent_id, _ac, client_id = scope
         a, b = body.get("max_completion_tokens"), body.get("max_tokens")
         if a is not None and b is not None and a != b:
             return err(400, "invalid_request", param="max_tokens")
@@ -599,105 +675,113 @@ def make_app(
             return err(400, "unsupported_part", part="file")
         p_in, p_out = price.rates(n_in)
         worst = n_in * p_in + max_out * p_out * n
-        decision, e = reserve_or_402(scope, worst)
-        if e:
-            return e
-        headroom = decision.headroom
-        settle, st = make_settle(
-            run_id,
-            model,
-            worst,
-            agent_id,
-            decision.period,
-            decision.apply_agent,
-            decision.apply_month,
-            "openai",
-            team=decision.team,
-            reservation_id=decision.reservation_id,
-        )
-        headers = filter_headers(req, FORWARD_OPENAI)
-        stream = bool(body.get("stream"))
-        if stream:
-            body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
-        resp, out_est = None, 0
+        async with client_gate(client_id):
+            decision, e = reserve_or_402(scope, worst)
+            if e:
+                return e
+            headroom = decision.headroom
+            settle, st = make_settle(
+                run_id,
+                model,
+                worst,
+                agent_id,
+                decision.period,
+                decision.apply_agent,
+                decision.apply_month,
+                "openai",
+                team=decision.team,
+                client_id=client_id,
+                reservation_id=decision.reservation_id,
+            )
+            headers = filter_headers(req, FORWARD_OPENAI)
+            stream = bool(body.get("stream"))
+            if stream:
+                body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
+            resp, out_est = None, 0
 
-        def cost(usage: dict) -> int:
-            return tok(usage, "prompt_tokens") * p_in + tok(usage, "completion_tokens") * p_out
+            def cost(usage: dict) -> tuple[int, int, int]:
+                inp, out = tok(usage, "prompt_tokens"), tok(usage, "completion_tokens")
+                return inp * p_in + out * p_out, inp, out
 
-        try:
-            async with app["http"].post(
-                oai_url,
-                json=body,
-                headers=headers,
-                allow_redirects=False,
-                timeout=stream_timeout if stream else slow_timeout,
-            ) as up:
-                if up.status != 200 or not stream:
-                    data = await up.read()
-                    if up.status == 200:
-                        try:
-                            settle(cost(json.loads(data)["usage"]))
-                        except (ValueError, KeyError, TypeError, AttributeError):
-                            settle(worst)
-                    else:
-                        settle(0)
-                    ct = up.headers.get("Content-Type", "application/json")
-                    return web.Response(body=data, status=up.status, headers={"Content-Type": ct})
-                resp = web.StreamResponse(
-                    headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
-                )
-                await resp.prepare(req)
-                async for event in iter_sse(up.content):
-                    _ev, d = parse_sse(event)
-                    if is_done(event):
-                        # Settle before the client can see [DONE]: it may close or read /runs at once.
-                        if st["usage"] is not None:
-                            settle(st["usage"])
-                        await resp.write(event + b"\n\n")
-                        break
-                    if d:
-                        chs = d.get("choices") if isinstance(d.get("choices"), list) else []
-                        # Usage counts only when terminal: a chunk whose listed choices all finished, or a
-                        # choices-less trailer. Any later chunk with choices voids it (e.g. Azure's leading
-                        # prompt_filter_results chunk carries a partial usage before the content).
-                        if chs:
-                            st["usage"] = None
-                        if d.get("usage") and (
-                            not chs or all(isinstance(c, dict) and c.get("finish_reason") for c in chs)
-                        ):
+            try:
+                async with app["http"].post(
+                    oai_url,
+                    json=body,
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=stream_timeout if stream else slow_timeout,
+                ) as up:
+                    if up.status != 200 or not stream:
+                        data = await up.read()
+                        if up.status == 200:
                             try:
-                                st["usage"] = cost(d["usage"])
-                            except (TypeError, AttributeError):
-                                pass
-                        for ch in d.get("choices") or []:
-                            delta = ch.get("delta") or {}
-                            tc = delta.get("tool_calls")
-                            text = "".join(
-                                v if isinstance(v, str) else ""
-                                for v in (delta.get(k) for k in ("content", "reasoning_content", "reasoning"))
-                            ) + (json.dumps(tc) if tc else "")
-                            out_est += estimate_tokens(text) if text else 0
-                        if not st["done"] and n_in * p_in + out_est * p_out > headroom:
-                            settle(n_in * p_in + out_est * p_out, over=True)
-                            info = over_cap_body(run_id, ledger._raw(run_id))
-                            await resp.write(b"data: " + json.dumps({"error": info}).encode() + b"\n\n")
-                            return resp
-                    await resp.write(event + b"\n\n")
-                if st["usage"] is not None:
-                    settle(st["usage"])
-                else:
-                    settle(worst)
-                return resp
-        except aiohttp.ClientConnectorError as exc:
-            settle(0)
-            log.info("upstream unavailable: %s", redact_text(str(exc)))
-            return err(502, "upstream_unavailable")
-        except (aiohttp.ClientError, TimeoutError) as exc:
-            settle(max(worst, n_in * p_in + out_est * p_out))
-            log.info("upstream error: %s", redact_text(str(exc)))
-            return resp if resp is not None and resp.prepared else err(502, "upstream_unavailable")
-        finally:
-            settle(worst)
+                                c_nano, inp_t, out_t = cost(json.loads(data)["usage"])
+                                settle(c_nano, input_tokens=inp_t, output_tokens=out_t)
+                            except (ValueError, KeyError, TypeError, AttributeError):
+                                settle(worst)
+                        else:
+                            settle(0)
+                        ct = up.headers.get("Content-Type", "application/json")
+                        return web.Response(body=data, status=up.status, headers={"Content-Type": ct})
+                    resp = web.StreamResponse(
+                        headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
+                    )
+                    await resp.prepare(req)
+                    async for event in iter_sse(up.content):
+                        _ev, d = parse_sse(event)
+                        if is_done(event):
+                            # Settle before the client can see [DONE]: it may close or read /runs at once.
+                            if st["usage"] is not None:
+                                settle(
+                                    st["usage"][0], input_tokens=st["usage"][1], output_tokens=st["usage"][2]
+                                )
+                            await resp.write(event + b"\n\n")
+                            break
+                        if d:
+                            chs = d.get("choices") if isinstance(d.get("choices"), list) else []
+                            # Usage counts only when terminal: a chunk whose listed choices all finished, or a
+                            # choices-less trailer. Any later chunk with choices voids it (e.g. Azure's leading
+                            # prompt_filter_results chunk carries a partial usage before the content).
+                            if chs:
+                                st["usage"] = None
+                            if d.get("usage") and (
+                                not chs or all(isinstance(c, dict) and c.get("finish_reason") for c in chs)
+                            ):
+                                try:
+                                    st["usage"] = cost(d["usage"])
+                                except (TypeError, AttributeError):
+                                    pass
+                            for ch in d.get("choices") or []:
+                                delta = ch.get("delta") or {}
+                                tc = delta.get("tool_calls")
+                                text = "".join(
+                                    v if isinstance(v, str) else ""
+                                    for v in (
+                                        delta.get(k) for k in ("content", "reasoning_content", "reasoning")
+                                    )
+                                ) + (json.dumps(tc) if tc else "")
+                                out_est += estimate_tokens(text) if text else 0
+                            if not st["done"] and n_in * p_in + out_est * p_out > headroom:
+                                settle(n_in * p_in + out_est * p_out, over=True)
+                                info = over_cap_body(run_id, ledger._raw(run_id))
+                                await resp.write(b"data: " + json.dumps({"error": info}).encode() + b"\n\n")
+                                return resp
+                        await resp.write(event + b"\n\n")
+                    if st["usage"] is not None:
+                        settle(st["usage"][0], input_tokens=st["usage"][1], output_tokens=st["usage"][2])
+                    else:
+                        settle(worst)
+                    return resp
+            except aiohttp.ClientConnectorError as exc:
+                settle(0)
+                log.info("upstream unavailable: %s", redact_text(str(exc)))
+                return err(502, "upstream_unavailable")
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                settle(max(worst, n_in * p_in + out_est * p_out))
+                log.info("upstream error: %s", redact_text(str(exc)))
+                return resp if resp is not None and resp.prepared else err(502, "upstream_unavailable")
+            finally:
+                settle(worst)
 
     async def messages(req: web.Request):
         body, e = await read_body(req)
@@ -710,7 +794,7 @@ def make_app(
         scope, e = parse_scope(req)
         if e:
             return e
-        run_id, _cap, agent_id, _ac = scope
+        run_id, _cap, agent_id, _ac, client_id = scope
         max_out = body.get("max_tokens")
         if not pos_int(max_out, 10**9):
             return err(400, "invalid_request", param="max_tokens")
@@ -720,95 +804,100 @@ def make_app(
             return err(400, "unsupported_part", part="file")
         p_in, p_out = price.rates(n_in)
         worst = n_in * p_in + max_out * p_out
-        decision, e = reserve_or_402(scope, worst)
-        if e:
-            return e
-        headroom = decision.headroom
-        settle, st = make_settle(
-            run_id,
-            model,
-            worst,
-            agent_id,
-            decision.period,
-            decision.apply_agent,
-            decision.apply_month,
-            "anthropic",
-            team=decision.team,
-            reservation_id=decision.reservation_id,
-        )
-        headers = filter_headers(req, FORWARD_ANTHROPIC)
-        stream = bool(body.get("stream"))
-        resp, out_est = None, 0
-        start_usage, delta_usage = {}, {}
+        async with client_gate(client_id):
+            decision, e = reserve_or_402(scope, worst)
+            if e:
+                return e
+            headroom = decision.headroom
+            settle, st = make_settle(
+                run_id,
+                model,
+                worst,
+                agent_id,
+                decision.period,
+                decision.apply_agent,
+                decision.apply_month,
+                "anthropic",
+                team=decision.team,
+                client_id=client_id,
+                reservation_id=decision.reservation_id,
+            )
+            headers = filter_headers(req, FORWARD_ANTHROPIC)
+            stream = bool(body.get("stream"))
+            resp, out_est = None, 0
+            start_usage, delta_usage = {}, {}
 
-        def ant_cost(inp_usage, out_usage) -> int:
-            inp = tok(inp_usage, "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-            out = tok(out_usage, "output_tokens")
-            pi, po = price.rates(inp)
-            return inp * pi + out * po
+            def ant_cost(inp_usage, out_usage) -> tuple[int, int, int]:
+                inp = tok(inp_usage, "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+                out = tok(out_usage, "output_tokens")
+                pi, po = price.rates(inp)
+                return inp * pi + out * po, inp, out
 
-        try:
-            async with app["http"].post(
-                ant_url,
-                json=body,
-                headers=headers,
-                allow_redirects=False,
-                timeout=stream_timeout if stream else slow_timeout,
-            ) as up:
-                if up.status != 200 or not stream:
-                    data = await up.read()
-                    if up.status == 200:
+            try:
+                async with app["http"].post(
+                    ant_url,
+                    json=body,
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=stream_timeout if stream else slow_timeout,
+                ) as up:
+                    if up.status != 200 or not stream:
+                        data = await up.read()
+                        if up.status == 200:
+                            try:
+                                u = json.loads(data)["usage"]
+                                c_nano, inp_t, out_t = ant_cost(u, u)
+                                settle(c_nano, input_tokens=inp_t, output_tokens=out_t)
+                            except (ValueError, KeyError, TypeError, AttributeError):
+                                settle(worst)
+                        else:
+                            settle(0)
+                        ct = up.headers.get("Content-Type", "application/json")
+                        return web.Response(body=data, status=up.status, headers={"Content-Type": ct})
+                    resp = web.StreamResponse(
+                        headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
+                    )
+                    await resp.prepare(req)
+                    async for event in iter_sse(up.content):
+                        ev, obj = parse_sse(event)
+                        typ = ev or (obj.get("type") if isinstance(obj, dict) else None)
+                        if typ == "message_start":
+                            start_usage = ((obj.get("message") or {}).get("usage")) or {}
+                        elif typ == "message_delta":
+                            # Output usage counts only on the terminal delta that carries stop_reason.
+                            if obj.get("usage") and (obj.get("delta") or {}).get("stop_reason"):
+                                delta_usage = obj["usage"]
+                        elif typ == "content_block_delta":
+                            text = (obj.get("delta") or {}).get("text") or ""
+                            if isinstance(text, str) and text:
+                                out_est += estimate_tokens(text)
+                            if not st["done"] and n_in * p_in + out_est * p_out > headroom:
+                                settle(n_in * p_in + out_est * p_out, over=True)
+                                info = over_cap_body(run_id, ledger._raw(run_id))
+                                await resp.write(
+                                    b"event: error\ndata: " + json.dumps({"error": info}).encode() + b"\n\n"
+                                )
+                                return resp
+                        await resp.write(event + b"\n\n")
+                    if start_usage and delta_usage:
                         try:
-                            settle(ant_cost(json.loads(data)["usage"], json.loads(data)["usage"]))
-                        except (ValueError, KeyError, TypeError, AttributeError):
+                            c_nano, inp_t, out_t = ant_cost(start_usage, delta_usage)
+                            settle(c_nano, input_tokens=inp_t, output_tokens=out_t)
+                        except (TypeError, AttributeError):
                             settle(worst)
                     else:
-                        settle(0)
-                    ct = up.headers.get("Content-Type", "application/json")
-                    return web.Response(body=data, status=up.status, headers={"Content-Type": ct})
-                resp = web.StreamResponse(
-                    headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
-                )
-                await resp.prepare(req)
-                async for event in iter_sse(up.content):
-                    ev, obj = parse_sse(event)
-                    typ = ev or (obj.get("type") if isinstance(obj, dict) else None)
-                    if typ == "message_start":
-                        start_usage = ((obj.get("message") or {}).get("usage")) or {}
-                    elif typ == "message_delta":
-                        # Output usage counts only on the terminal delta that carries stop_reason.
-                        if obj.get("usage") and (obj.get("delta") or {}).get("stop_reason"):
-                            delta_usage = obj["usage"]
-                    elif typ == "content_block_delta":
-                        text = (obj.get("delta") or {}).get("text") or ""
-                        if isinstance(text, str) and text:
-                            out_est += estimate_tokens(text)
-                        if not st["done"] and n_in * p_in + out_est * p_out > headroom:
-                            settle(n_in * p_in + out_est * p_out, over=True)
-                            info = over_cap_body(run_id, ledger._raw(run_id))
-                            await resp.write(
-                                b"event: error\ndata: " + json.dumps({"error": info}).encode() + b"\n\n"
-                            )
-                            return resp
-                    await resp.write(event + b"\n\n")
-                if start_usage and delta_usage:
-                    try:
-                        settle(ant_cost(start_usage, delta_usage))
-                    except (TypeError, AttributeError):
                         settle(worst)
-                else:
-                    settle(worst)
-                return resp
-        except aiohttp.ClientConnectorError as exc:
-            settle(0)
-            log.info("upstream unavailable: %s", redact_text(str(exc)))
-            return err(502, "upstream_unavailable")
-        except (aiohttp.ClientError, TimeoutError) as exc:
-            settle(max(worst, n_in * p_in + out_est * p_out))
-            log.info("upstream error: %s", redact_text(str(exc)))
-            return resp if resp is not None and resp.prepared else err(502, "upstream_unavailable")
-        finally:
-            settle(worst)
+                    return resp
+            except aiohttp.ClientConnectorError as exc:
+                settle(0)
+                log.info("upstream unavailable: %s", redact_text(str(exc)))
+                return err(502, "upstream_unavailable")
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                settle(max(worst, n_in * p_in + out_est * p_out))
+                log.info("upstream error: %s", redact_text(str(exc)))
+                return resp if resp is not None and resp.prepared else err(502, "upstream_unavailable")
+            finally:
+                settle(worst)
 
     async def gemini(req: web.Request):
         tail = req.match_info["tail"]
@@ -830,7 +919,7 @@ def make_app(
         scope, e = parse_scope(req)
         if e:
             return e
-        run_id, _cap, agent_id, _ac = scope
+        run_id, _cap, agent_id, _ac, client_id = scope
         cfg = body.get("generationConfig") or body.get("generation_config") or {}
         max_out = cfg.get("maxOutputTokens", cfg.get("max_output_tokens", default_max_tokens))
         n = cfg.get("candidateCount", cfg.get("candidate_count", 1))
@@ -842,107 +931,110 @@ def make_app(
             return err(400, "unsupported_part", part="file")
         p_in, p_out = price.rates(n_in)
         worst = n_in * p_in + max_out * p_out * n
-        decision, e = reserve_or_402(scope, worst)
-        if e:
-            return e
-        headroom = decision.headroom
-        settle, st = make_settle(
-            run_id,
-            model,
-            worst,
-            agent_id,
-            decision.period,
-            decision.apply_agent,
-            decision.apply_month,
-            "gemini",
-            team=decision.team,
-            reservation_id=decision.reservation_id,
-        )
-        headers = filter_headers(req, FORWARD_GEMINI)
-        qkey = req.query.get("key")
-        if qkey and not any(k.lower() == "x-goog-api-key" for k in headers):
-            headers["x-goog-api-key"] = qkey
-        stream = method == "streamGenerateContent"
-        alt = req.query.get("alt")
-        url = f"{gem_base}/{version}/models/{model}:{method}"
-        if alt == "sse":
-            url += "?alt=sse"
-        resp, out_est = None, 0
+        async with client_gate(client_id):
+            decision, e = reserve_or_402(scope, worst)
+            if e:
+                return e
+            headroom = decision.headroom
+            settle, st = make_settle(
+                run_id,
+                model,
+                worst,
+                agent_id,
+                decision.period,
+                decision.apply_agent,
+                decision.apply_month,
+                "gemini",
+                team=decision.team,
+                client_id=client_id,
+                reservation_id=decision.reservation_id,
+            )
+            headers = filter_headers(req, FORWARD_GEMINI)
+            qkey = req.query.get("key")
+            if qkey and not any(k.lower() == "x-goog-api-key" for k in headers):
+                headers["x-goog-api-key"] = qkey
+            stream = method == "streamGenerateContent"
+            alt = req.query.get("alt")
+            url = f"{gem_base}/{version}/models/{model}:{method}"
+            if alt == "sse":
+                url += "?alt=sse"
+            resp, out_est = None, 0
 
-        def gem_cost(usage: dict) -> int:
-            inp = tok(usage, "promptTokenCount", "toolUsePromptTokenCount")
-            out = tok(usage, "candidatesTokenCount", "thoughtsTokenCount")
-            pi, po = price.rates(inp)
-            return inp * pi + out * po
+            def gem_cost(usage: dict) -> tuple[int, int, int]:
+                inp = tok(usage, "promptTokenCount", "toolUsePromptTokenCount")
+                out = tok(usage, "candidatesTokenCount", "thoughtsTokenCount")
+                pi, po = price.rates(inp)
+                return inp * pi + out * po, inp, out
 
-        try:
-            async with app["http"].post(
-                url,
-                json=body,
-                headers=headers,
-                allow_redirects=False,
-                timeout=stream_timeout if stream else slow_timeout,
-            ) as up:
-                if up.status != 200 or not stream:
-                    data = await up.read()
-                    if up.status == 200:
-                        try:
-                            settle(gem_cost(json.loads(data)["usageMetadata"]))
-                        except (ValueError, KeyError, TypeError, AttributeError):
-                            settle(worst)
-                    else:
-                        settle(0)
-                    ct = up.headers.get("Content-Type", "application/json")
-                    return web.Response(body=data, status=up.status, headers={"Content-Type": ct})
-                ctype = up.headers.get("Content-Type", "text/event-stream")
-                resp = web.StreamResponse(headers={"Content-Type": ctype, "Cache-Control": "no-cache"})
-                await resp.prepare(req)
-                gem_pending = None
-                gem_finished: set[int] = set()
-                async for event in iter_sse(up.content):
-                    _ev, obj = parse_sse(event)
-                    if not obj:
-                        try:
-                            obj = json.loads(event.strip() or b"{}")
-                        except ValueError:
-                            obj = {}
-                    if isinstance(obj, dict):
-                        if obj.get("usageMetadata"):
+            try:
+                async with app["http"].post(
+                    url,
+                    json=body,
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=stream_timeout if stream else slow_timeout,
+                ) as up:
+                    if up.status != 200 or not stream:
+                        data = await up.read()
+                        if up.status == 200:
                             try:
-                                gem_pending = gem_cost(obj["usageMetadata"])
-                            except (TypeError, AttributeError):
-                                pass
-                        # Usage is complete only once every requested candidate index reported finishReason.
-                        cands = obj.get("candidates")
-                        for c in cands if isinstance(cands, list) else []:
-                            if isinstance(c, dict) and c.get("finishReason"):
-                                idx = c.get("index", 0)
-                                if isinstance(idx, int) and 0 <= idx < n:
-                                    gem_finished.add(idx)
-                        if gem_pending is not None and len(gem_finished) == n:
-                            st["usage"] = gem_pending
-                        out_est += gemini_text_tokens(obj)
-                    if not st["done"] and n_in * p_in + out_est * p_out > headroom:
-                        settle(n_in * p_in + out_est * p_out, over=True)
-                        info = over_cap_body(run_id, ledger._raw(run_id))
-                        await resp.write(b"data: " + json.dumps({"error": info}).encode() + b"\n\n")
-                        return resp
-                    await resp.write(event + b"\n\n")
-                if st["usage"] is not None:
-                    settle(st["usage"])
-                else:
-                    settle(worst)
-                return resp
-        except aiohttp.ClientConnectorError as exc:
-            settle(0)
-            log.info("upstream unavailable: %s", redact_text(str(exc)))
-            return err(502, "upstream_unavailable")
-        except (aiohttp.ClientError, TimeoutError) as exc:
-            settle(max(worst, n_in * p_in + out_est * p_out))
-            log.info("upstream error: %s", redact_text(str(exc)))
-            return resp if resp is not None and resp.prepared else err(502, "upstream_unavailable")
-        finally:
-            settle(worst)
+                                c_nano, inp_t, out_t = gem_cost(json.loads(data)["usageMetadata"])
+                                settle(c_nano, input_tokens=inp_t, output_tokens=out_t)
+                            except (ValueError, KeyError, TypeError, AttributeError):
+                                settle(worst)
+                        else:
+                            settle(0)
+                        ct = up.headers.get("Content-Type", "application/json")
+                        return web.Response(body=data, status=up.status, headers={"Content-Type": ct})
+                    ctype = up.headers.get("Content-Type", "text/event-stream")
+                    resp = web.StreamResponse(headers={"Content-Type": ctype, "Cache-Control": "no-cache"})
+                    await resp.prepare(req)
+                    gem_pending = None
+                    gem_finished: set[int] = set()
+                    async for event in iter_sse(up.content):
+                        _ev, obj = parse_sse(event)
+                        if not obj:
+                            try:
+                                obj = json.loads(event.strip() or b"{}")
+                            except ValueError:
+                                obj = {}
+                        if isinstance(obj, dict):
+                            if obj.get("usageMetadata"):
+                                try:
+                                    gem_pending = gem_cost(obj["usageMetadata"])
+                                except (TypeError, AttributeError):
+                                    pass
+                            # Usage is complete only once every requested candidate index reported finishReason.
+                            cands = obj.get("candidates")
+                            for c in cands if isinstance(cands, list) else []:
+                                if isinstance(c, dict) and c.get("finishReason"):
+                                    idx = c.get("index", 0)
+                                    if isinstance(idx, int) and 0 <= idx < n:
+                                        gem_finished.add(idx)
+                            if gem_pending is not None and len(gem_finished) == n:
+                                st["usage"] = gem_pending
+                            out_est += gemini_text_tokens(obj)
+                        if not st["done"] and n_in * p_in + out_est * p_out > headroom:
+                            settle(n_in * p_in + out_est * p_out, over=True)
+                            info = over_cap_body(run_id, ledger._raw(run_id))
+                            await resp.write(b"data: " + json.dumps({"error": info}).encode() + b"\n\n")
+                            return resp
+                        await resp.write(event + b"\n\n")
+                    if st["usage"] is not None:
+                        settle(st["usage"][0], input_tokens=st["usage"][1], output_tokens=st["usage"][2])
+                    else:
+                        settle(worst)
+                    return resp
+            except aiohttp.ClientConnectorError as exc:
+                settle(0)
+                log.info("upstream unavailable: %s", redact_text(str(exc)))
+                return err(502, "upstream_unavailable")
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                settle(max(worst, n_in * p_in + out_est * p_out))
+                log.info("upstream error: %s", redact_text(str(exc)))
+                return resp if resp is not None and resp.prepared else err(502, "upstream_unavailable")
+            finally:
+                settle(worst)
 
     def runs_not_public(req) -> bool:
         """S9: no unauthenticated /runs on a public (https or trusted-proxy) deployment."""

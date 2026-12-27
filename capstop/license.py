@@ -27,8 +27,8 @@ RELEASE_PUBLIC_KEYS = {
 # patch in an ephemeral keypair generated at runtime (tests/license_fixture.py).
 _TEST_IMAGE_KIDS = {"test-1": "b9832a4342f80ee180f597d06c4f5c6795d48c047e85943b8e7fa7549e7173c4"}
 
-FEATURES = ("multi_instance", "team_budgets", "signed_webhooks")
-PLANS = ("pro", "team")
+FEATURES = ("multi_instance", "team_budgets", "signed_webhooks", "client_budgets", "rebill_export")
+PLANS = ("pro", "team", "agency")
 SKEW_S = 300
 EXPIRING_S = 14 * 86400
 MAX_TOKEN_BYTES = 16 * 1024

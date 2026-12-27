@@ -199,3 +199,9 @@ label.check{display:flex;align-items:center;gap:8px;font:13px var(--sans);margin
   .row2{grid-template-columns:1fr}
   .team{padding:14px 12px}
 }
+
+.cbar-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 140px; }
+.cbar { height: 6px; background: var(--line, #e5e5e5); border-radius: 3px; overflow: hidden; }
+.cbar-fill { height: 100%; background: var(--accent, #111); }
+.cbar-fill.over { background: var(--bad, #b91c1c); }
+.act-cell { white-space: nowrap; }

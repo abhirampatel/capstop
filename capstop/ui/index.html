@@ -180,6 +180,63 @@
     </div>
   </section>
 
+
+  <section aria-labelledby="h-clients" id="sec-clients" aria-busy="true">
+    <div class="sh">
+      <div>
+        <div class="k">07 · Clients</div>
+        <h2 id="h-clients" tabindex="-1">Clients</h2>
+      </div>
+      <div class="period" id="clients-period-wrap" hidden>
+        <label class="vh" for="clients-period">Client billing month</label>
+        <input type="month" id="clients-period" aria-label="Client billing month">
+      </div>
+    </div>
+    <div id="clients-locked" hidden>
+      <h3 class="locked-h">Not active on this license</h3>
+      <p class="lead" id="clients-locked-copy">Agency clients and rebill CSV export require an Agency license (client_budgets / rebill_export). Free features are unaffected.</p>
+      <p class="note mono" id="clients-locked-api" hidden></p>
+    </div>
+    <div id="clients-active" hidden>
+      <div class="tbl-wrap" id="clients-body"></div>
+      <nav class="pager" id="clients-pager" aria-label="Clients pages" hidden>
+        <button class="btn ghost" type="button" data-pg="prev">Previous</button>
+        <span class="pg-info"></span>
+        <button class="btn ghost" type="button" data-pg="next">Next</button>
+      </nav>
+      <form class="team" id="form-client" novalidate>
+        <h3 id="client-form-title">Add or edit a client</h3>
+        <p class="note">PUT /api/clients/{client_id}. Monthly cap resets per YYYY-MM period in CAPSTOP_TIMEZONE.</p>
+        <div class="form-err" id="client-err" role="alert" hidden></div>
+        <div class="row2">
+          <div>
+            <label class="f" for="c-id"><span>client_id</span></label>
+            <input type="text" id="c-id" name="client_id" autocomplete="off" spellcheck="false" maxlength="64" aria-describedby="c-id-err">
+            <p class="err" id="c-id-err" role="alert" hidden></p>
+          </div>
+          <div>
+            <label class="f" for="c-name"><span>name</span></label>
+            <input type="text" id="c-name" name="name" autocomplete="off" maxlength="120" aria-describedby="c-name-err">
+            <p class="err" id="c-name-err" role="alert" hidden></p>
+          </div>
+        </div>
+        <div class="row2">
+          <div>
+            <label class="f" for="c-cap"><span class="lab-row">cap_usd <em class="max" id="max-client"></em></span></label>
+            <input type="text" id="c-cap" name="cap_usd" inputmode="decimal" aria-describedby="c-cap-err">
+            <p class="err" id="c-cap-err" role="alert" hidden></p>
+          </div>
+          <div>
+            <label class="f chk" for="c-req-tok"><input type="checkbox" id="c-req-tok" name="require_token"><span>Require X-Client-Token</span></label>
+          </div>
+        </div>
+        <button class="btn" type="submit" id="btn-save-client">Save client</button>
+        <button class="btn ghost" type="button" id="btn-new-client">New client</button>
+        <span class="saving" id="client-saving" aria-live="polite"></span>
+      </form>
+    </div>
+  </section>
+
   <div class="foot">
     <span id="foot-mode">Loopback only · no accounts</span>
     <span>Data from GET /api/* on this process</span>
@@ -298,5 +355,25 @@
     <span class="note">Confirmed save: the dashboard shows only what the server returns from each PUT.</span>
   </footer>
 </dialog>
-</body>
-</html>
+
+<dialog id="dlg-client-token" aria-labelledby="dlg-ct-title">
+  <div class="dlg-head">
+    <h2 id="dlg-ct-title">Client proxy token</h2>
+    <button class="btn ghost" type="button" id="btn-ct-close" aria-label="Close">Close</button>
+  </div>
+  <div class="dlg-body">
+    <p class="note">Client: <strong class="mono" id="ct-client-id">—</strong></p>
+    <div id="ct-reveal" hidden>
+      <p class="ok" role="status">Copy this token now. It is shown once and never stored in plaintext.</p>
+      <div class="row">
+        <input type="text" id="ct-token-val" class="mono" readonly aria-label="Generated client token">
+        <button class="btn" type="button" id="btn-ct-copy">Copy</button>
+      </div>
+    </div>
+    <p class="err" id="ct-err" role="alert" hidden></p>
+    <div class="actions">
+      <button class="btn" type="button" id="btn-ct-rotate">Generate / Rotate token</button>
+      <button class="btn ghost" type="button" id="btn-ct-revoke">Revoke token</button>
+    </div>
+  </div>
+</dialog>

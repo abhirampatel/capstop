@@ -5,7 +5,7 @@ import {
   buildBudgetsWrite, checkWebhook, errorCopy, errorField, listQuery, ceilingValue, AGENT_ID_MAX,
 } from "./format.js";
 import {
-  licenseView, licensePostError, hasFeature, teamError, buildTeamWrite, LOCKED, FEATURES,
+  licenseView, licensePostError, hasFeature, teamError, buildTeamWrite, LOCKED, CLIENTS_LOCKED, clientError, FEATURES,
 } from "./license.js";
 
 const POLL_MS = 5000;
@@ -34,11 +34,12 @@ const S = {
     runs: { rows: null, cursors: [null], idx: 0, next: null, limit: 100 },
     alerts: { rows: null, cursors: [null], idx: 0, next: null, limit: 100 },
     teams: { rows: null, cursors: [null], idx: 0, next: null, limit: 100 },
+    clients: { rows: null, cursors: [null], idx: 0, next: null, limit: 100 },
   },
-  license: null, teamsLocked: null, teamEdit: null,
+  license: null, teamsLocked: null, teamEdit: null, clientsLocked: null, clientEdit: null, clientPeriod: null, tokenClientId: null,
   loadedOnce: false, inflight: false, stopped: false,
   dlgOpen: false, opener: null,
-  dirty: { budgets: false, alerts: false, team: false }, saving: { budgets: false, alerts: false, team: false, license: false },
+  dirty: { budgets: false, alerts: false, team: false }, saving: { budgets: false, alerts: false, team: false, client: false, license: false },
 };
 
 // ---------- DOM helper: strings always become text nodes ----------
@@ -345,7 +346,7 @@ $("form-license").addEventListener("submit", async (e) => {
     renderLicense();
     $("lic-ok").textContent = "License installed. Status: " + licenseView(r.data, tz()).status + ".";
     $("lic-ok").hidden = false;
-    for (const n of ["teams"]) resetList(n);
+    for (const n of ["teams", "clients"]) resetList(n);
     r = null;
     loadAll();
     return;
@@ -466,7 +467,9 @@ $("form-team").addEventListener("submit", async (e) => {
 // ---------- loading ----------
 function listPath(name) {
   const L = S.lists[name];
-  return "/api/" + name + listQuery({ limit: L.limit, cursor: L.cursors[L.idx], agent_id: name === "runs" ? S.filterAgent : null });
+  const q = listQuery({ limit: L.limit, cursor: L.cursors[L.idx], agent_id: name === "runs" ? S.filterAgent : null });
+  if (name === "clients" && S.clientPeriod) return "/api/clients" + (q ? q + "&" : "?") + "period=" + encodeURIComponent(S.clientPeriod);
+  return "/api/" + name + q;
 }
 
 async function loadList(name) {
@@ -522,6 +525,16 @@ async function loadOnce() {
       S.teamsLocked = { type: "license_required", feature: "team_budgets", local: true };
     }
     if (te && isForbidden(te)) { forbidden(); return; }
+    let cl = null;
+    if (S.license && hasFeature(S.license, "client_budgets")) {
+      if (!S.clientPeriod && mo.ok && mo.data && mo.data.period) S.clientPeriod = mo.data.period;
+      cl = await loadList("clients");
+      if (cl.ok) S.clientsLocked = null;
+      else if (cl.status === 403 && cl.error && cl.error.type === "license_required") S.clientsLocked = cl.error;
+    } else {
+      S.clientsLocked = { type: "license_required", feature: "client_budgets", local: true };
+    }
+    if (cl && isForbidden(cl)) { forbidden(); return; }
     const all = [st, bu, mo, ag, ru, al, cf, li].filter(Boolean);
     if (all.some(isForbidden)) { forbidden(); return; }
     const net = all.find((r) => r.network);
@@ -538,7 +551,7 @@ async function loadOnce() {
     if (st.ok && bu.ok && mo.ok) S.loadedOnce = true;
     setView("app");
     renderStatus(); renderMonth(); renderAgents(); renderRuns(); renderAlerts();
-    renderLicense(); renderTeams();
+    renderLicense(); renderTeams(); renderClients();
     if (S.dlgOpen && !S.dirty.budgets && !S.saving.budgets && bu.ok) fillBudgets();
   } finally {
     S.inflight = false;
@@ -568,7 +581,7 @@ function setFilter(agentId) {
 }
 $("filter-clear").addEventListener("click", () => setFilter(null));
 $("runs-limit").addEventListener("change", (e) => { S.lists.runs.limit = Number(e.target.value); resetList("runs"); loadAll(); });
-for (const name of ["agents", "runs", "alerts", "teams"]) {
+for (const name of ["agents", "runs", "alerts", "teams", "clients"]) {
   $(name + "-pager").addEventListener("click", (e) => {
     const b = e.target.closest("[data-pg]");
     if (!b || b.disabled) return;
@@ -578,7 +591,7 @@ for (const name of ["agents", "runs", "alerts", "teams"]) {
     loadAll();
   });
 }
-$("btn-refresh").addEventListener("click", () => { for (const n of ["agents", "runs", "alerts", "teams"]) resetList(n); loadAll(); });
+$("btn-refresh").addEventListener("click", () => { for (const n of ["agents", "runs", "alerts", "teams", "clients"]) resetList(n); loadAll(); });
 $("btn-retry").addEventListener("click", () => loadAll());
 $("btn-retry-net").addEventListener("click", () => loadAll());
 $("btn-retry-403").addEventListener("click", () => { S.stopped = false; startPolling(); loadAll(); });
@@ -811,4 +824,198 @@ if (!token) {
   setView("app");
   startPolling();
   loadAll();
+}
+
+// ---------- Agency: clients & rebill CSV ----------
+function clientBar(spent, cap) {
+  const pct = cap > 0 ? Math.min(100, (spent / cap) * 100) : (spent > 0 ? 100 : 0);
+  const fill = el("div", { class: "cbar-fill" + (pct >= 100 ? " over" : "") });
+  fill.style.width = pct.toFixed(3) + "%";
+  return el("div", { class: "cbar-wrap" },
+    el("div", { class: "cbar" }, fill),
+    el("span", { class: "mono num", text: formatUsd(spent) + " / " + formatUsd(cap) }));
+}
+
+function renderClients() {
+  const locked = S.clientsLocked;
+  $("sec-clients").removeAttribute("aria-busy");
+  $("clients-locked").hidden = !locked;
+  $("clients-active").hidden = !!locked;
+  $("clients-period-wrap").hidden = !!locked;
+  if (locked) {
+    $("clients-locked-copy").textContent = CLIENTS_LOCKED;
+    const apiLine = $("clients-locked-api");
+    apiLine.hidden = !!locked.local;
+    apiLine.textContent = locked.local ? "" : "403 license_required / " + (FEATURES.includes(locked.feature) ? locked.feature : "client_budgets");
+    return;
+  }
+  if (S.clientPeriod && $("clients-period").value !== S.clientPeriod) $("clients-period").value = S.clientPeriod;
+  const L = S.lists.clients;
+  if (!L.rows) return;
+  $("max-client").textContent = S.status && typeof S.status.max_global_cap_usd === "number" ? "max " + formatUsd(S.status.max_global_cap_usd) : "";
+  const canExport = hasFeature(S.license, "rebill_export");
+  const body = !L.rows.length
+    ? [el("p", { class: "empty-msg", text: L.idx ? "No more clients." : "No clients yet. Add one below." })]
+    : [table("Clients", [["client_id"], ["name"], ["monthly spend"], ["calls", 1], ["state"], ["token"], ["actions"]],
+      L.rows.map((c) => el("tr", { class: c.over_cap ? "over" : null, "data-client-row": c.client_id },
+        el("td", { class: "mono id", text: idText(c.client_id) }),
+        el("td", { text: c.name || DASH }),
+        el("td", null, clientBar(c.spent_usd, c.cap_usd)),
+        el("td", { class: "num", text: String(c.calls) }),
+        stateCell(c.over_cap),
+        el("td", { class: "mono", text: (c.has_token ? "Active" : "None") + (c.require_token ? " (req)" : "") }),
+        el("td", { class: "act-cell" },
+          el("button", { class: "link", type: "button", "data-client-edit": c.client_id, onclick: () => editClient(c) }, "Edit"),
+          " ",
+          el("button", { class: "link", type: "button", "data-client-token": c.client_id, onclick: () => openClientToken(c.client_id) }, "Token"),
+          canExport ? " " : null,
+          canExport ? el("button", { class: "link", type: "button", "data-client-export": c.client_id, onclick: () => exportClientCsv(c.client_id) }, "Export CSV") : null))))];
+  $("clients-body").replaceChildren(...body);
+  renderPager("clients");
+}
+
+$("clients-period").addEventListener("change", (e) => {
+  const v = e.target.value;
+  if (/^\d{4}-\d{2}$/.test(v)) { S.clientPeriod = v; resetList("clients"); loadAll(); }
+});
+
+function clearClientErrors() {
+  for (const id of ["c-id", "c-name", "c-cap"]) { $(id).removeAttribute("aria-invalid"); $(id + "-err").hidden = true; }
+  $("client-err").hidden = true;
+}
+function editClient(c) {
+  S.clientEdit = c;
+  clearClientErrors();
+  $("c-id").value = c.client_id;
+  $("c-id").readOnly = true;
+  $("c-name").value = c.name || "";
+  $("c-cap").value = String(c.cap_usd);
+  $("c-req-tok").checked = !!c.require_token;
+  $("client-form-title").textContent = "Edit client " + c.client_id;
+  $("client-saving").textContent = "";
+  $("c-cap").focus();
+}
+function newClient() {
+  S.clientEdit = null;
+  clearClientErrors();
+  $("c-id").readOnly = false;
+  $("c-id").value = ""; $("c-name").value = ""; $("c-cap").value = ""; $("c-req-tok").checked = false;
+  $("client-form-title").textContent = "Add or edit a client";
+  $("client-saving").textContent = "";
+  $("c-id").focus();
+}
+$("btn-new-client").addEventListener("click", newClient);
+
+$("form-client").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (S.saving.client) return;
+  clearClientErrors();
+  const id = $("c-id").value.trim();
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)) {
+    $("c-id").setAttribute("aria-invalid", "true");
+    $("c-id-err").textContent = clientError({ type: "invalid_client_id" });
+    $("c-id-err").hidden = false;
+    return;
+  }
+  const capVal = Number($("c-cap").value.trim());
+  if ($("c-cap").value.trim() === "" || !Number.isFinite(capVal) || capVal < 0) {
+    $("c-cap").setAttribute("aria-invalid", "true");
+    $("c-cap-err").textContent = clientError({ type: "invalid_cap" });
+    $("c-cap-err").hidden = false;
+    return;
+  }
+  S.saving.client = true;
+  $("btn-save-client").disabled = true;
+  $("client-saving").textContent = "Saving\u2026";
+  const r = await api("PUT", "/api/clients/" + encodeURIComponent(id), {
+    name: $("c-name").value,
+    cap_usd: capVal,
+    require_token: $("c-req-tok").checked,
+  });
+  S.saving.client = false;
+  $("btn-save-client").disabled = false;
+  if (r.ok) {
+    S.clientEdit = r.data;
+    $("c-id").readOnly = true;
+    $("client-saving").textContent = "Saved.";
+    resetList("clients");
+    loadAll();
+    return;
+  }
+  $("client-saving").textContent = "";
+  if (r.network) { $("client-err").textContent = clientError({ type: "network" }); $("client-err").hidden = false; return; }
+  if (isForbidden(r) && !embedded) { forbidden(); return; }
+  $("client-err").textContent = clientError(r.error);
+  $("client-err").hidden = false;
+});
+
+const ctDlg = $("dlg-client-token");
+function openClientToken(clientId) {
+  S.tokenClientId = clientId;
+  $("ct-client-id").textContent = clientId;
+  $("ct-token-val").value = "";
+  $("ct-reveal").hidden = true;
+  $("ct-err").hidden = true;
+  ctDlg.showModal();
+}
+function closeClientToken() {
+  $("ct-token-val").value = "";
+  $("ct-reveal").hidden = true;
+  $("ct-err").hidden = true;
+  ctDlg.close();
+}
+$("btn-ct-close").addEventListener("click", closeClientToken);
+ctDlg.addEventListener("close", () => { $("ct-token-val").value = ""; $("ct-reveal").hidden = true; });
+$("btn-ct-copy").addEventListener("click", () => {
+  const v = $("ct-token-val").value;
+  if (v && navigator.clipboard) navigator.clipboard.writeText(v).catch(() => {});
+});
+$("btn-ct-rotate").addEventListener("click", async () => {
+  const id = S.tokenClientId;
+  if (!id) return;
+  $("ct-err").hidden = true;
+  const r = await api("POST", "/api/clients/" + encodeURIComponent(id) + "/token", {});
+  if (r.ok && r.data && r.data.token) {
+    $("ct-token-val").value = r.data.token;
+    $("ct-reveal").hidden = false;
+    loadAll();
+    return;
+  }
+  $("ct-err").textContent = clientError(r.network ? { type: "network" } : r.error);
+  $("ct-err").hidden = false;
+});
+$("btn-ct-revoke").addEventListener("click", async () => {
+  const id = S.tokenClientId;
+  if (!id) return;
+  $("ct-err").hidden = true;
+  const r = await api("DELETE", "/api/clients/" + encodeURIComponent(id) + "/token", {});
+  if (r.ok) {
+    $("ct-token-val").value = "";
+    $("ct-reveal").hidden = true;
+    loadAll();
+    return;
+  }
+  $("ct-err").textContent = clientError(r.network ? { type: "network" } : r.error);
+  $("ct-err").hidden = false;
+});
+
+async function exportClientCsv(clientId) {
+  const per = S.clientPeriod || S.viewPeriod || "";
+  const url = "/api/clients/" + encodeURIComponent(clientId) + "/export.csv" + (per ? "?period=" + encodeURIComponent(per) : "");
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { "Authorization": "Bearer " + token },
+    credentials: "omit", cache: "no-store", mode: "same-origin", referrerPolicy: "no-referrer",
+  });
+  if (!res.ok) return;
+  const blob = await res.blob();
+  const cd = res.headers.get("Content-Disposition") || "";
+  const m = /filename="([^"]+)"/.exec(cd);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = m ? m[1] : ("capstop-" + clientId + ".csv");
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
